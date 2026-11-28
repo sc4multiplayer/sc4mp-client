@@ -414,6 +414,7 @@ class SC4Savegame(DBPF):
 
 
 	REGION_VIEW_VERSION = (1, 13)
+	MAX_REGION_VIEW_ITEMS = 4096	# connections, pending connection changes or deals in one list. Real cities have a few dozen at most, and more could only slow the server down
 	PROPERTY_SIZES = {1: 1, 2: 2, 3: 4, 7: 4, 8: 8, 9: 4, 11: 1}	# bytes per value, by value type
 
 
@@ -436,12 +437,21 @@ class SC4Savegame(DBPF):
 			raise ValueError("Unexpected end of data.")
 
 
+	def read_count(self, data):
+		"""Reads the count of a list in the region view subfile, or raises an error if it's more than real cities have."""
+
+		count = self.read_UL4(data)
+		if count > self.MAX_REGION_VIEW_ITEMS:
+			raise ValueError("Too many items.")
+		return count
+
+
 	def skip_properties(self, data):
 		"""Skips the list of properties of a neighbour connection or deal, or raises an error if it has one that isn't known."""
 
 		if self.read_UL2(data) != 2:
 			raise ValueError("Unknown property list version.")
-		for _ in range(self.read_UL4(data)):
+		for _ in range(self.read_count(data)):
 			self.skip(data, 12)
 			value_type = self.read_UL1(data)
 			key_type = self.read_UL1(data)
@@ -463,11 +473,11 @@ class SC4Savegame(DBPF):
 		- `deals`: two lists of neighbour deal records (eg. selling power). When SC4 saves a city, it writes the neighbour's deals with other cities in its first list and its deals with the saved city in its second, the same records as in the saved city
 		- `data` and the `pending_range` and `deals_range` in it, for `write_region_view`"""
 
-		raw = self.get_region_view_data()
-		data = io.BytesIO(raw)
-		region_view = {"data": raw, "connections": [], "pending": [], "deals": [[], []]}
-
 		try:
+
+			raw = self.get_region_view_data()
+			data = io.BytesIO(raw)
+			region_view = {"data": raw, "connections": [], "pending": [], "deals": [[], []]}
 
 			if (self.read_UL2(data), self.read_UL2(data)) != self.REGION_VIEW_VERSION:
 				return None
@@ -490,7 +500,7 @@ class SC4Savegame(DBPF):
 			self.skip(data, self.read_UL4(data) * 4)
 
 			# Connections
-			for _ in range(self.read_UL4(data)):
+			for _ in range(self.read_count(data)):
 				if self.read_UL2(data) != 1:
 					return None
 				region_view["connections"].append(struct.unpack("<Iii", data.read(12)))
@@ -499,7 +509,7 @@ class SC4Savegame(DBPF):
 
 			# Pending connection changes
 			start = data.tell()
-			for _ in range(self.read_UL4(data)):
+			for _ in range(self.read_count(data)):
 				change = data.read(13)
 				if len(change) != 13:
 					return None
@@ -513,7 +523,7 @@ class SC4Savegame(DBPF):
 			# Neighbour deals
 			start = data.tell()
 			for deals in region_view["deals"]:
-				for _ in range(self.read_UL4(data)):
+				for _ in range(self.read_count(data)):
 					deal_start = data.tell()
 					if self.read_UL2(data) != 5:
 						return None
@@ -524,13 +534,13 @@ class SC4Savegame(DBPF):
 			region_view["deals_range"] = (start, data.tell())
 
 			# Airports and seaports. SC4 can leave old bytes after them, which stay as they are
-			for _ in range(self.read_UL4(data)):
+			for _ in range(self.read_count(data)):
 				self.skip(data, 4)
 				self.skip(data, self.read_UL4(data) * 12)
 
-		except (struct.error, ValueError, KeyError):
+		except Exception:
 
-			return None
+			return None	# eg. a broken or unknown subfile
 
 		return region_view
 
@@ -577,15 +587,27 @@ class SC4Savegame(DBPF):
 		if not found:
 			raise ValueError(f"The directory of \"{self.filename}\" doesn't have the region view subfile.")
 
+		# The decompression reads a few bytes past a subfile, so the subfile at the end of the file is moved to the new end, where it's followed by nothing again
+		last_entry = None
+		for entry in self.indexData:
+			if entry is not region_view_entry and entry is not directory_entry and entry['filesize'] > 0 and entry['offset'] + entry['filesize'] == len(original):
+				last_entry = entry
+		last = b""
+		index_end = len(original)
+		if last_entry is not None:
+			last = original[last_entry['offset']:len(original)]
+			index_end = last_entry['offset']
+
 		# If the savegame was written like this before, replace what was written then instead of adding more
 		end = len(original)
-		if region_view_entry['offset'] + region_view_entry['filesize'] == directory_entry['offset'] and directory_entry['offset'] + directory_entry['filesize'] == self.indexOffset and self.indexOffset + self.indexSize == len(original):
+		if region_view_entry['offset'] + region_view_entry['filesize'] == directory_entry['offset'] and directory_entry['offset'] + directory_entry['filesize'] == self.indexOffset and self.indexOffset + self.indexSize == index_end:
 			end = region_view_entry['offset']
 
 		compressed = self.compress(data)
 		region_view_offset = end
 		directory_offset = region_view_offset + len(compressed)
 		index_offset = directory_offset + len(directory)
+		last_offset = index_offset + len(self.indexData) * (id_count * 4 + 8)
 
 		index = b""
 		for entry in self.indexData:
@@ -598,13 +620,15 @@ class SC4Savegame(DBPF):
 			elif entry is directory_entry:
 				entry_offset = directory_offset
 				entry_size = len(directory)
+			elif entry is last_entry:
+				entry_offset = last_offset
 			index += key + struct.pack("<II", entry_offset, entry_size)
 
 		header = bytearray(original[:self.header_end])
 		header[40:48] = struct.pack("<II", index_offset, len(index))
 
 		with open(filename, "wb") as file:
-			file.write(header + original[len(header):end] + compressed + directory + index)
+			file.write(header + original[len(header):end] + compressed + directory + index + last)
 
 
 	@staticmethod

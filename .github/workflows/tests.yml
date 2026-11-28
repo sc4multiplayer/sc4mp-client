@@ -21,11 +21,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
 
-    # Both systems finish, so a failure on one still shows whether the other one passes
+    # Both systems finish, so a failure on one still shows whether the other one passes.
+    # Not ubuntu-latest: Ubuntu 24.04 is the newest one that setup-python has Python 3.8 for
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
 
     # The launcher and the server go in folders next to each other, like on a developer's computer
     defaults:

@@ -3424,6 +3424,9 @@ class GameMonitor(th.Thread):
 		self.last_push_time = None
 		self.pushed_saved_path = None	# the savegame the SC4MP DLL last said the game saved, once it's been pushed
 
+		# The md5's of the savegames as the game loaded them (reported by the SC4MP DLL) or as they were last pushed, by region and file name in lower case. Sent with pushes, so the server can tell if it changed a city's neighbour deals since
+		self.loaded_hashcodes: dict[tuple[str, str], str] = {}
+
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
 		self.resync = False
@@ -4304,6 +4307,21 @@ class GameMonitor(th.Thread):
 		return load_json(Path(SC4MP_LAUNCHPATH) / "Regions" / region / "_Database" / "region.json")
 
 
+	def set_loaded_hashcode(self, path: str) -> None:
+		"""Remembers the md5 of the savegame the game loaded (at `path`, reported by the SC4MP DLL), which the city's next push starts from."""
+
+		if not path:
+			return	# an older DLL, which doesn't send the savegame's path
+
+		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
+		region = PureWindowsPath(path).parent.name
+		name = PureWindowsPath(path).name
+		try:
+			self.loaded_hashcodes[(region.lower(), name.lower())] = self.get_city_hashcode(Path(SC4MP_LAUNCHPATH) / "Regions" / region / name)
+		except Exception as e:
+			show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
+
+
 	def show_city(self, name: str | None) -> None:
 		"""Shows the city open in game (reported by the SC4MP DLL) in the title of the status window, or just the server name in the region view."""
 
@@ -4525,8 +4543,9 @@ class GameMonitor(th.Thread):
 
 		with self.server.socket() as s:
 
-			# Send save request
-			s.save()
+			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known)
+			s.save(base_hashcodes=[self.loaded_hashcodes.get((path.parent.name.lower(), path.name.lower())) for path in save_city_paths])
+			pushed_hashcodes = [self.get_city_hashcode(path) for path in save_city_paths]
 
 			# Send region name and file sizes
 			s.send_json([
@@ -4555,6 +4574,8 @@ class GameMonitor(th.Thread):
 			response = s.save_result()
 			if response == "ok":
 				self.report(self.PREFIX, f'Saved successfully at {datetime.now().strftime("%H:%M")}.', color="green") #TODO keep track locally of the client's claims
+				for path, hashcode in zip(save_city_paths, pushed_hashcodes):
+					self.loaded_hashcodes[(path.parent.name.lower(), path.name.lower())] = hashcode	# what the game has now
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 			else:
@@ -4929,6 +4950,7 @@ class GameBridge(th.Thread):
 			print(f'- the game loaded the city "{name}"')
 			self.city = name
 			self.game_monitor.show_city(name)
+			self.game_monitor.set_loaded_hashcode(text('path'))
 			self.guard(text('path'), name)
 
 		elif message_type == 'city_established':

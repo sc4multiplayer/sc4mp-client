@@ -270,10 +270,10 @@ class DBPF:
 
 
 	def get_subfile_header(self, type_id):
-		"""TODO"""
-		#self.goto_subfile(type_id)
-		#return (self.read_UL4(), self.read_ID(), ) #TODO how to read these values?
-		pass
+		"""Returns the header of a compressed subfile: its compressed size, the compression ID (`0xfb10`) and its decompressed size."""
+		self.goto_subfile(type_id)
+		header = self.file.read(self.NONSENSE_BYTE_OFFSET)
+		return (struct.unpack("<L", header[0:4])[0], struct.unpack("<H", header[4:6])[0], int.from_bytes(header[6:9], "big"))
 
 
 	def decompress_subfile(self, type_id):
@@ -282,6 +282,96 @@ class DBPF:
 		self.goto_subfile(type_id)
 		self.file.read(self.NONSENSE_BYTE_OFFSET)
 		return self.decompress(self.get_subfile_size(type_id))
+
+
+	@staticmethod
+	def compress(data):
+		"""Returns `data` as a compressed subfile, in the simplest way (plain bytes only): a valid compressed subfile, just not a smaller one."""
+
+		compressed = bytearray()
+		position = 0
+		while len(data) - position >= 4:
+			count = min(112, (len(data) - position) // 4 * 4)
+			compressed.append(0xE0 + count // 4 - 1)
+			compressed += data[position:position + count]
+			position += count
+		compressed.append(0xFC + len(data) - position)
+		compressed += data[position:]
+
+		return struct.pack("<L", len(compressed) + 9) + b"\x10\xfb" + len(data).to_bytes(3, "big") + bytes(compressed)
+
+
+	def write_subfile(self, type_id, data, filename):
+		"""Writes a copy of the file to `filename`, with the compressed subfile `type_id` replaced by `data`. Only that subfile and the directory (which has its decompressed size) change. They're written after the rest of the file, followed by a new index, so every other subfile keeps its bytes and where it is."""
+
+		self.file.seek(0)
+		original = self.file.read()
+
+		if (self.indexMajorVersion == 7) and (self.indexMinorVersion == 1):
+			id_count = 4
+		else:
+			id_count = 3
+
+		def get_key(entry):
+			return b"".join(bytes.fromhex(entry[name])[::-1] for name in ['typeID', 'groupID', 'instanceID', 'instanceID2'][:id_count])
+
+		subfile_entry = self.get_indexData_entry_by_type_ID(type_id)
+		directory_entry = self.get_indexData_entry_by_type_ID("e86b1eef")
+		if directory_entry is None:
+			raise ValueError(f"\"{self.filename}\" has no directory.")
+
+		# The directory lists the decompressed size of every compressed subfile
+		directory = bytearray(original[directory_entry['offset']:directory_entry['offset'] + directory_entry['filesize']])
+		directory_entry_size = id_count * 4 + 4
+		found = False
+		for position in range(0, len(directory) - directory_entry_size + 1, directory_entry_size):
+			if directory[position:position + id_count * 4] == get_key(subfile_entry):
+				directory[position + id_count * 4:position + directory_entry_size] = struct.pack("<L", len(data))
+				found = True
+		if not found:
+			raise ValueError(f"The directory of \"{self.filename}\" doesn't have the subfile.")
+
+		# The decompression reads a few bytes past a subfile, so the subfile at the end of the file is moved to the new end, where it's followed by nothing again
+		last_entry = None
+		for entry in self.indexData:
+			if entry is not subfile_entry and entry is not directory_entry and entry['filesize'] > 0 and entry['offset'] + entry['filesize'] == len(original):
+				last_entry = entry
+		last = b""
+		index_end = len(original)
+		if last_entry is not None:
+			last = original[last_entry['offset']:len(original)]
+			index_end = last_entry['offset']
+
+		# If the file was written like this before, replace what was written then instead of adding more
+		end = len(original)
+		if subfile_entry['offset'] + subfile_entry['filesize'] == directory_entry['offset'] and directory_entry['offset'] + directory_entry['filesize'] == self.indexOffset and self.indexOffset + self.indexSize == index_end:
+			end = subfile_entry['offset']
+
+		compressed = self.compress(data)
+		subfile_offset = end
+		directory_offset = subfile_offset + len(compressed)
+		index_offset = directory_offset + len(directory)
+		last_offset = index_offset + len(self.indexData) * (id_count * 4 + 8)
+
+		index = b""
+		for entry in self.indexData:
+			entry_offset = entry['offset']
+			entry_size = entry['filesize']
+			if entry is subfile_entry:
+				entry_offset = subfile_offset
+				entry_size = len(compressed)
+			elif entry is directory_entry:
+				entry_offset = directory_offset
+				entry_size = len(directory)
+			elif entry is last_entry:
+				entry_offset = last_offset
+			index += get_key(entry) + struct.pack("<LL", entry_offset, entry_size)
+
+		header = bytearray(original[:self.header_end])
+		header[40:48] = struct.pack("<LL", index_offset, len(index))
+
+		with open(filename, "wb") as file:
+			file.write(header + original[len(header):end] + compressed + directory + index + last)
 
 
 class SC4Config(DBPF):
@@ -383,7 +473,76 @@ class SC4Savegame(DBPF):
 			# Mayor name
 			self.SC4ReadRegionalCity['mayorName'] = self.read_unistr(data)
 
-			#TODO keep reading subfile
+			# Neighbour connections and deals (eg. selling power). Only read in the version SC4 writes, and `None` if the rest isn't laid out as expected, so nothing is misread
+			self.SC4ReadRegionalCity['neighborConnections'] = None
+			self.SC4ReadRegionalCity['pendingConnections'] = None
+			self.SC4ReadRegionalCity['neighborDeals'] = None
+			if version == (1, 13):
+				try:
+
+					# The data as it is, without what the decompression read past the subfile, for `write_SC4ReadRegionalCity`
+					self.region_view_data = data.getvalue()[:self.get_subfile_header("ca027edb")[2]]
+
+					# City description and so on
+					for _ in range(4):
+						data.read(self.read_UL4(data))
+					data.read(16)
+
+					# Three lists of populations, and the tax rates
+					for _ in range(3):
+						data.read(self.read_UL4(data) * 8)
+					data.read(self.read_UL4(data) * 4)
+
+					# Connections to the neighbours, as `(type, x, z)`: the cell just outside the city's edge
+					neighbor_connections = []
+					for _ in range(self.read_count(data)):
+						if self.read_UL2(data) != 1:
+							raise ValueError("Unknown connection version.")
+						neighbor_connections.append(struct.unpack("<Lll", data.read(12)))
+						data.read(9)
+						self.skip_properties(data)
+
+					# Connection changes waiting for the city, 13 bytes each (type, `x`, `z`, added or removed). SC4 adds one to a neighbour when a connection to it is made or removed, and builds or removes the neighbour's end when that city is loaded
+					pending_connections = []
+					pending_start = data.tell()
+					for _ in range(self.read_count(data)):
+						pending_connections.append(data.read(13))
+					pending_end = data.tell()
+
+					# Budget and income, then what the city produces, imports and so on
+					data.read(16)
+					data.read(self.read_UL4(data) * 44)
+
+					# Neighbour deals: two lists of records (see `get_neighbor_deal_tiles`). When SC4 saves a city, it writes a neighbour's deals with other cities in the neighbour's first list and its deals with the saved city in the second
+					neighbor_deals = [[], []]
+					start = data.tell()
+					for deals in neighbor_deals:
+						for _ in range(self.read_count(data)):
+							deal_start = data.tell()
+							if self.read_UL2(data) != 5:
+								raise ValueError("Unknown deal version.")
+							data.read(64)
+							self.skip_properties(data)
+							data.read(4)
+							deals.append(self.region_view_data[deal_start:data.tell()])
+					end = data.tell()
+
+					# Airports and seaports. SC4 can leave old bytes after them, which stay as they are
+					for _ in range(self.read_count(data)):
+						data.read(4)
+						data.read(self.read_UL4(data) * 12)
+					if data.tell() > len(self.region_view_data):
+						raise ValueError("Unexpected end of data.")
+
+					self.SC4ReadRegionalCity['neighborConnections'] = neighbor_connections
+					self.SC4ReadRegionalCity['pendingConnections'] = pending_connections
+					self.SC4ReadRegionalCity['neighborDeals'] = neighbor_deals
+					self.pending_connections_range = (pending_start, pending_end)
+					self.neighbor_deals_range = (start, end)
+
+				except Exception:
+
+					pass	# eg. a broken or unknown subfile
 
 		except Exception:
 
@@ -392,8 +551,61 @@ class SC4Savegame(DBPF):
 		self.SC4ReadRegionalCity.setdefault("mayorRating", 0)
 		self.SC4ReadRegionalCity.setdefault("cityName", None)
 		self.SC4ReadRegionalCity.setdefault("mayorName", None)
+		self.SC4ReadRegionalCity.setdefault("neighborConnections", None)
+		self.SC4ReadRegionalCity.setdefault("pendingConnections", None)
+		self.SC4ReadRegionalCity.setdefault("neighborDeals", None)
 
 		return self.SC4ReadRegionalCity
+
+
+	def write_SC4ReadRegionalCity(self, filename):
+		"""Writes a copy of the savegame to `filename` with the `pendingConnections` and `neighborDeals` of `SC4ReadRegionalCity` (see `get_SC4ReadRegionalCity` and `write_subfile`)."""
+
+		pending = struct.pack("<L", len(self.SC4ReadRegionalCity['pendingConnections'])) + b"".join(self.SC4ReadRegionalCity['pendingConnections'])
+		deals = b""
+		for deals_list in self.SC4ReadRegionalCity['neighborDeals']:
+			deals += struct.pack("<L", len(deals_list)) + b"".join(deals_list)
+
+		data = self.region_view_data
+		pending_start, pending_end = self.pending_connections_range
+		deals_start, deals_end = self.neighbor_deals_range
+		self.write_subfile("ca027edb", data[:pending_start] + pending + data[pending_end:deals_start] + deals + data[deals_end:], filename)
+
+
+	def read_count(self, data):
+		"""Reads the count of a list in the region view subfile, or raises an error if it's more than real cities have (a few dozen)."""
+
+		count = self.read_UL4(data)
+		if count > 4096:
+			raise ValueError("Too many items.")
+		return count
+
+
+	def skip_properties(self, data):
+		"""Skips the list of properties of a neighbour connection or deal in the region view subfile, or raises an error if it has a value type that isn't known."""
+
+		VALUE_SIZES = {1: 1, 2: 2, 3: 4, 7: 4, 8: 8, 9: 4, 11: 1}	# bytes, by value type
+
+		if self.read_UL2(data) != 2:
+			raise ValueError("Unknown property list version.")
+		for _ in range(self.read_count(data)):
+			data.read(12)
+			value_type = self.read_UL1(data)
+			key_type = self.read_UL1(data)
+			data.read(2)
+			if value_type == 12:
+				data.read(self.read_UL4(data))
+			elif key_type == 0x80:
+				data.read(self.read_UL4(data) * VALUE_SIZES[value_type])
+			else:
+				data.read(VALUE_SIZES[value_type])
+
+
+	@staticmethod
+	def get_neighbor_deal_tiles(deal):
+		"""Returns the two tiles of a neighbour deal record: the other city's, and this city's."""
+
+		return struct.unpack_from("<ii", deal, 6), struct.unpack_from("<ii", deal, 34)
 
 
 	def get_cSC4BudgetSimulator(self):

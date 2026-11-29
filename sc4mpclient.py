@@ -3733,6 +3733,7 @@ class GameMonitor(th.Thread):
 		self.open_city_key = None	# the key (see `get_city_key`) of the city open in game
 		self.synced_hashcodes = {}	# the md5s of the server's copies of the open city, by key, until the SC4MP DLL says the game has what the neighbours changed in them
 		self.save_base_hashcodes = None	# `loaded_hashcodes` when the game started saving, which the push starts from
+		self.sent_synced_hashcode = None	# the last one the SC4MP DLL was asked to confirm
 
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
@@ -4328,8 +4329,8 @@ class GameMonitor(th.Thread):
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
-				if self.open_city_key == (region.lower(), tuple(coords)):
-					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open
+				if self.open_city_key == (region.lower(), tuple(coords)) and self.loaded_hashcodes.get(self.open_city_key) != cache_path.name:
+					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open (so it's retried, and the game has it once it's confirmed)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
 				self.bridge.neighbor_saved(region, coords)
 				if connections:
@@ -4346,9 +4347,10 @@ class GameMonitor(th.Thread):
 			except Exception as e:
 				show_error(f"An error occurred while downloading a city saved by another mayor.\n\n{e}", no_ui=True)
 
-		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it
-		if self.open_city_key in self.synced_hashcodes:
-			self.bridge.synced(self.synced_hashcodes[self.open_city_key])
+		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it. Once, not again when replacing it is retried
+		if self.open_city_key in self.synced_hashcodes and self.synced_hashcodes[self.open_city_key] != self.sent_synced_hashcode:
+			self.sent_synced_hashcode = self.synced_hashcodes[self.open_city_key]
+			self.bridge.synced(self.sent_synced_hashcode)
 
 
 	def update_chat(self):

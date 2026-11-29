@@ -7569,7 +7569,7 @@ class RegionsExportUI(tk.Toplevel):
 		else:
 			self.last_synced = format_time_ago(datetime.strptime(last_synced, "%Y-%m-%d %H:%M:%S"))
 		if self.synced:
-			self.last_synced_label["text"] = "Up to date"
+			self.last_synced_label["text"] = "Regions are up to date"
 		else:
 			self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
 

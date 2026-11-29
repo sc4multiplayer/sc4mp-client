@@ -4321,6 +4321,7 @@ class GameMonitor(th.Thread):
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
+				self.bridge.neighbor_saved(region, coords)
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
 				if deal_changes:
@@ -5749,6 +5750,14 @@ class GameBridge(th.Thread):
 		if not self.open_city_path:
 			return
 		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z, 'loaded': loaded})
+
+
+	def neighbor_saved(self, region: str, coords: tuple) -> None:
+		"""Tells the game that the savegame of the city at `coords` in `region` was replaced, if a city in that region is open, so the SC4MP DLL reloads it and the open city sees what changed there (eg. power to spare for a deal) straight away."""
+
+		if not self.open_city_path or PureWindowsPath(self.open_city_path).parent.name.lower() != region.lower():
+			return
+		self.send({'type': 'neighbor_saved', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1]})
 
 
 	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, loaded: bool = False) -> None:

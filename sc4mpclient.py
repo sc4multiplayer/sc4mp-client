@@ -4768,9 +4768,12 @@ class GameMonitor(th.Thread):
 	# The connection types that are networks SC4 builds at the border, as the server's sync reads them (not ferries)
 	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "street", 11: "monorail", 12: "ground highway"}
 
+	# The advisor who tells the player about a new connection in game, by type (the transportation advisor for the rest)
+	CONNECTION_ADVISORS = {4: "power", 5: "water"}
+
 
 	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
-		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go into the city open in game, as `(type, x, z)`. Empty if no city in that region is open, or if anything can't be read."""
+		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go into the city open in game, as `(type, x, z)`, where `x` and `z` are the open city's cell they come in at. Empty if no city in that region is open, or if anything can't be read."""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -4813,7 +4816,7 @@ class GameMonitor(th.Thread):
 			cell_x = tile_x * 64 + x
 			cell_z = tile_z * 64 + z
 			if open_x <= cell_x < open_x + open_size and open_z <= cell_z < open_z + open_size:
-				connections.append(connection)
+				connections.append((connection_type, cell_x - open_x, cell_z - open_z))
 		return connections
 
 
@@ -4830,30 +4833,46 @@ class GameMonitor(th.Thread):
 		except Exception as e:
 			show_error(e, no_ui=True)
 
-		# Eg. "a road" or "2 roads and a power line"
+		# Shown in game by the advisors (or a notice like the game's own, with an older DLL), and in chat
+		title = "Neighbor Connection"
+		text = f"Mayor {mayor_name} of {city_name} has connected {self.describe_connections(connections)} to your city."
+		print(f"- {text}")
+
+		if self.bridge.connected():
+
+			# One message per advisor, about the connections they look after, at the cell where the first of them comes in
+			advisor_connections = {}
+			for connection in connections:
+				advisor = self.CONNECTION_ADVISORS.get(connection[0], "transportation")
+				advisor_connections.setdefault(advisor, []).append(connection)
+			for advisor, advised in advisor_connections.items():
+				_, cell_x, cell_z = advised[0]
+				self.bridge.neighbor_connections(coords, title, text, advisor, mayor_name, city_name, self.describe_connections(advised), cell_x, cell_z)
+				text = ""	# the notice and chat line come with the first message
+
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
+	def describe_connections(self, connections: list[tuple[int, int, int]]) -> str:
+		"""Eg. "a road" or "2 roads and a power line"."""
+
 		counts = {}
 		for connection_type, _, _ in connections:
 			name = self.CONNECTION_NAMES[connection_type]
 			counts[name] = counts.get(name, 0) + 1
 		parts = []
 		for name, count in counts.items():
-			if count == 1:
+			if count == 1 and name[0] in "aeiou":
+				parts.append(f"an {name}")
+			elif count == 1:
 				parts.append(f"a {name}")
 			else:
 				parts.append(f"{count} {name}s")
 		described = parts[-1]
 		if len(parts) > 1:
 			described = ", ".join(parts[:-1]) + " and " + parts[-1]
-
-		# Shown in game like the game's own notices, and in chat
-		title = "Neighbor Connection"
-		text = f"Mayor {mayor_name} of {city_name} has connected {described} to your city."
-		print(f"- {text}")
-
-		if self.bridge.connected():
-			self.bridge.neighbor_connections(coords, title, text)
-		elif isinstance(self.ui, GameMonitorUI):
-			self.ui.add_chat_info(text)
+		return described
 
 
 	def get_city_key(self, city_path: Path):
@@ -5534,12 +5553,12 @@ class GameBridge(th.Thread):
 		self.send({'type': 'takeover', 'path': path, 'mayor': mayor_name})
 
 
-	def neighbor_connections(self, coords: tuple, title: str, text: str) -> None:
-		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them, then shows a notice (`title` and `text`), and `text` in chat."""
+	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int) -> None:
+		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them. Then the `advisor` ("transportation", "power" or "water") tells the player that `mayor` of `city` built `networks` (eg. "a road"), with a link to the open city's cell `cell_x`, `cell_z`, where one of them comes in. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. It's sent once per advisor, with `text` only the first time."""
 
 		if not self.open_city_path:
 			return
-		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text})
+		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z})
 
 
 	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:

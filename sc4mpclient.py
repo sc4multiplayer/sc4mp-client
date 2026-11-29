@@ -7435,6 +7435,10 @@ class RegionsExportUI(tk.Toplevel):
 		# Region combo box
 		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=30, state="readonly")
 		self.region_frame.combo_box.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+
+		# Region size label
+		self.region_frame.size_label = ttk.Label(self.region_frame, text="")
+		self.region_frame.size_label.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="w")
 		self.region_frame.combo_box.bind("<<ComboboxSelected>>", lambda event:self.update_folder_label())
 
 		# Destination frame
@@ -7551,6 +7555,7 @@ class RegionsExportUI(tk.Toplevel):
 			for region in sorted(offline_regions_path.iterdir()):
 				if (region / "region.ini").exists():
 					self.regions.append(region)
+		self.region_sizes = [directory_size(region) for region in self.regions]
 		self.region_frame.combo_box["values"] = [region.name for region in self.regions]
 		if len(self.regions) > 0:
 			self.region_frame.combo_box.current(0)
@@ -7598,8 +7603,10 @@ class RegionsExportUI(tk.Toplevel):
 		folder = self.get_folder()
 		if folder is None:
 			self.folder_text = ""
+			self.region_frame.size_label["text"] = ""
 		else:
 			self.folder_text = str(folder)
+			self.region_frame.size_label["text"] = f"Size: {format_filesize(self.region_sizes[self.region_frame.combo_box.current()])}"
 		self.destination_frame.entry.delete(0, "end")
 		self.destination_frame.entry.insert(0, self.folder_text)
 

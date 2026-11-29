@@ -7586,7 +7586,12 @@ class RegionsExportUI(tk.Toplevel):
 			for region in sorted(offline_regions_path.iterdir()):
 				if (region / "region.ini").exists():
 					self.regions.append(region)
-		self.region_sizes = [directory_size(region) for region in self.regions]
+		self.region_sizes = []
+		for region in self.regions:
+			size = directory_size(region)
+			if (region / "_Database").exists():
+				size -= directory_size(region / "_Database")	# not exported
+			self.region_sizes.append(size)
 		self.region_frame.combo_box["values"] = [region.name for region in self.regions]
 		if len(self.regions) > 0:
 			self.region_frame.combo_box.current(0)

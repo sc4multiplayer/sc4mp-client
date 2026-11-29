@@ -468,16 +468,16 @@ class SC4Savegame(DBPF):
 		"""Reads the region view subfile to its end and returns what the server needs of it to keep neighbours in sync, as a dictionary, or `None` if the subfile isn't laid out as expected (so nothing is misread):
 
 		- `tile`, `size`, `established`: the city's tile, its size in tiles, and whether it's established
-		- `connections`: the city's connections to its neighbours, as `(type, x, z)` (the cell just outside the city's edge)
-		- `pending`: the connection changes waiting for the city, 13 bytes each (type, `x`, `z`, added or removed). SC4 adds one to a neighbour when a connection to it is made or removed, and builds or removes the neighbour's end when that city is loaded
 		- `deals`: two lists of neighbour deal records (eg. selling power). When SC4 saves a city, it writes the neighbour's deals with other cities in its first list and its deals with the saved city in its second, the same records as in the saved city
-		- `data` and the `pending_range` and `deals_range` in it, for `write_region_view`"""
+		- `data` and the `deals_range` in it, for `write_region_view`
+
+		The connections to the neighbours and the connection changes waiting for the city are read past, not returned."""
 
 		try:
 
 			raw = self.get_region_view_data()
 			data = io.BytesIO(raw)
-			region_view = {"data": raw, "connections": [], "pending": [], "deals": [[], []]}
+			region_view = {"data": raw, "deals": [[], []]}
 
 			if (self.read_UL2(data), self.read_UL2(data)) != self.REGION_VIEW_VERSION:
 				return None
@@ -503,18 +503,11 @@ class SC4Savegame(DBPF):
 			for _ in range(self.read_count(data)):
 				if self.read_UL2(data) != 1:
 					return None
-				region_view["connections"].append(struct.unpack("<Iii", data.read(12)))
-				self.skip(data, 9)
+				self.skip(data, 21)
 				self.skip_properties(data)
 
-			# Pending connection changes
-			start = data.tell()
-			for _ in range(self.read_count(data)):
-				change = data.read(13)
-				if len(change) != 13:
-					return None
-				region_view["pending"].append(change)
-			region_view["pending_range"] = (start, data.tell())
+			# Connection changes waiting for the city (13 bytes each)
+			self.skip(data, self.read_count(data) * 13)
 
 			# Budget and income, then what the city produces, imports and so on
 			self.skip(data, 16)
@@ -553,14 +546,13 @@ class SC4Savegame(DBPF):
 
 
 	def write_region_view(self, region_view, filename):
-		"""Writes a copy of the savegame to `filename` with the `pending` connection changes and the `deals` of `region_view` (as returned by `read_region_view`). Only the region view subfile and the directory (which has its decompressed size) change. They're written after the rest of the file, followed by a new index, so every other subfile keeps its bytes and where it is."""
+		"""Writes a copy of the savegame to `filename` with the `deals` of `region_view` (as returned by `read_region_view`). Only the region view subfile and the directory (which has its decompressed size) change. They're written after the rest of the file, followed by a new index, so every other subfile keeps its bytes and where it is."""
 
-		pending = struct.pack("<I", len(region_view["pending"])) + b"".join(region_view["pending"])
 		deals = b""
 		for deals_list in region_view["deals"]:
 			deals += struct.pack("<I", len(deals_list)) + b"".join(deals_list)
 		data = region_view["data"]
-		data = data[:region_view["pending_range"][0]] + pending + data[region_view["pending_range"][1]:region_view["deals_range"][0]] + deals + data[region_view["deals_range"][1]:]
+		data = data[:region_view["deals_range"][0]] + deals + data[region_view["deals_range"][1]:]
 
 		self.file.seek(0)
 		original = self.file.read()

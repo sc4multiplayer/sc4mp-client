@@ -1,5 +1,7 @@
 """The game monitor, which runs while the player is in the game: it pushes the cities they save and downloads the ones other players save."""
 
+import shutil
+import types
 import unittest
 
 import harness
@@ -56,6 +58,39 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# Bob's city isn't pushed back as if the player had saved it
 		self.assertEqual(self.server.tile(12, 12)["owner"], harness.hash_user_id("bob"))
+
+
+	def test_save_not_pushed_yet_isnt_replaced(self):
+		"""A download doesn't replace a savegame that changed since the launcher last checked, which may be a save it hasn't pushed yet (#398)."""
+
+		directory = self.temporary_directory()
+		region_path = directory / "Regions" / harness.DEFAULT_REGION
+		region_path.mkdir(parents=True)
+		template = self.server.savegame_path(16, 16)
+		path = harness.make_savegame(template, region_path / "City - Alpacaville.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=1)
+
+		# The server's newer copy, in the cache like a download
+		server_copy = harness.make_savegame(template, directory / "server.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=2)
+		cache_path = directory / "_Cache" / harness.md5(server_copy)
+		cache_path.parent.mkdir()
+		shutil.copy(server_copy, cache_path)
+
+		# Only the game monitor's own state that `replace_city` uses, so the running game monitor isn't touched
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={})
+		for name in ("replace_city", "get_city_hashcode"):
+			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
+
+		# The player saves again before the launcher checks the savegames
+		harness.make_savegame(template, path, x=16, y=16, city="Alpacaville", mayor="Alice", date=3)
+		saved = harness.md5(path)
+		with self.assertRaises(PermissionError):
+			game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}")
+		self.assertEqual(harness.md5(path), saved)
+
+		# Once the launcher has seen it (and pushed it), the download goes through
+		game_monitor.cities[path] = saved
+		game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}")
+		self.assertEqual(harness.md5(path), harness.md5(server_copy))
 
 
 if __name__ == "__main__":

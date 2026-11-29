@@ -6137,7 +6137,7 @@ class StorageSettingsUI(tk.Toplevel):
 
 		# Offline regions checkbutton
 		self.offline_regions_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["STORAGE"]["offline_regions"])
-		self.offline_regions_frame.checkbutton = ttk.Checkbutton(self.offline_regions_frame, text="Keep a copy of the regions I play in, to export them later", onvalue=True, offvalue=False, variable=self.offline_regions_frame.checkbutton_variable)
+		self.offline_regions_frame.checkbutton = ttk.Checkbutton(self.offline_regions_frame, text="Keep offline copies", onvalue=True, offvalue=False, variable=self.offline_regions_frame.checkbutton_variable)
 		self.offline_regions_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
 		self.config_update.append((self.offline_regions_frame.checkbutton_variable, "offline_regions"))
 

@@ -5056,8 +5056,11 @@ class GameMonitor(th.Thread):
 	DEAL_ENDED_FLAGS = 0x4 | 0x40
 
 
-	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple) -> set[int]:
-		"""The types of the deals between the cities at `city_coords` and `neighbor_coords` in a savegame's region view, from the first city's side."""
+	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> set[int]:
+		"""The types of the deals between the cities at `city_coords` and `neighbor_coords` (their top left tiles, with their sizes in tiles) in a savegame's region view, from the first city's side. A deal has the tile of the cell at each end of its connection, which may be any tile of a large city."""
+
+		def in_city(x, z, coords, size):
+			return coords[0] <= x < coords[0] + size and coords[1] <= z < coords[1] + size
 
 		deals = set()
 		for deals_list in region_view["neighborDeals"] or []:
@@ -5066,9 +5069,9 @@ class GameMonitor(th.Thread):
 				flags, city_x, city_z = struct.unpack_from("<Lii", deal, 30)
 				if deal_type not in self.DEAL_TYPES or flags & self.DEAL_ENDED_FLAGS:
 					continue
-				if (city_x, city_z) == tuple(city_coords) and (other_x, other_z) == tuple(neighbor_coords):
+				if in_city(city_x, city_z, city_coords, city_size) and in_city(other_x, other_z, neighbor_coords, neighbor_size):
 					deals.add(deal_type)
-				elif (city_x, city_z) == tuple(neighbor_coords) and (other_x, other_z) == tuple(city_coords):
+				elif in_city(city_x, city_z, neighbor_coords, neighbor_size) and in_city(other_x, other_z, city_coords, city_size):
 					deals.add(self.DEAL_OPPOSITES[deal_type])
 		return deals
 
@@ -5084,6 +5087,7 @@ class GameMonitor(th.Thread):
 			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
 				open_city = savegame.get_SC4ReadRegionalCity()
 			city_coords = (open_city["tileXLocation"], open_city["tileYLocation"])
+			city_size = open_city["citySizeX"]
 			with SC4Savegame(cache_path, error_callback=None) as savegame:
 				new_region_view = savegame.get_SC4ReadRegionalCity()
 			if new_region_view["neighborDeals"] is None or open_city["neighborDeals"] is None:
@@ -5093,22 +5097,23 @@ class GameMonitor(th.Thread):
 				with SC4Savegame(city_path, error_callback=None) as savegame:
 					city = savegame.get_SC4ReadRegionalCity()
 				if (city["tileXLocation"], city["tileYLocation"]) == tuple(coords) and city["neighborDeals"] is not None:
-					old_deals.update(self.get_deals_with(city, city_coords, coords))
+					old_deals.update(self.get_deals_with(city, city_coords, coords, city_size, city["citySizeX"]))
 		except Exception as e:
 			show_error(f"Unable to read the deals of a downloaded city.\n\n{e}", no_ui=True)
 			return None
 
-		new_deals = self.get_deals_with(new_region_view, city_coords, coords)
+		neighbor_size = new_region_view["citySizeX"]
+		new_deals = self.get_deals_with(new_region_view, city_coords, coords, city_size, neighbor_size)
 		own_city = self.own_city_views.get((region_path.name.lower(), city_coords), open_city)
-		own_deals = self.get_deals_with(own_city, city_coords, coords) | self.live_deals.get((open_path, tuple(coords)), set())
+		own_deals = self.get_deals_with(own_city, city_coords, coords, city_size, neighbor_size) | self.live_deals.get((open_path, tuple(coords)), set())
 		added = sorted(new_deals - old_deals - own_deals)
 		removed = sorted((old_deals - new_deals) & own_deals)
 		if not added and not removed:
 			return None
-		return added, removed, city_coords
+		return added, removed, city_coords, city_size, neighbor_size
 
 
-	def show_deal_changes(self, coords: tuple, neighbor_path: Path, added: list[int], removed: list[int], city_coords: tuple, loaded: bool = False) -> None:
+	def show_deal_changes(self, coords: tuple, neighbor_path: Path, added: list[int], removed: list[int], city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
 		"""Tells the player about deals the neighbour (whose savegame is at `neighbor_path`) made with the open city or cancelled, and the SC4MP DLL, which adds or cancels them. With `loaded`, the city was loaded with them, so the game already has them."""
 
 		city_name = ""
@@ -5140,7 +5145,7 @@ class GameMonitor(th.Thread):
 		live_deals.difference_update(removed)
 
 		if self.bridge.connected():
-			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, loaded)
+			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, city_size, neighbor_size, loaded)
 		elif isinstance(self.ui, GameMonitorUI):
 			self.ui.add_chat_info(text)
 
@@ -5197,12 +5202,12 @@ class GameMonitor(th.Thread):
 
 				# Its deals with the city that the city's savegame doesn't have yet, and those it has that the neighbour cancelled
 				if neighbor["neighborDeals"] is not None and own_city["neighborDeals"] is not None:
-					neighbor_deals = self.get_deals_with(neighbor, city_coords, neighbor_coords)
-					own_deals = self.get_deals_with(own_city, city_coords, neighbor_coords)
+					neighbor_deals = self.get_deals_with(neighbor, city_coords, neighbor_coords, open_city["citySizeX"], neighbor["citySizeX"])
+					own_deals = self.get_deals_with(own_city, city_coords, neighbor_coords, open_city["citySizeX"], neighbor["citySizeX"])
 					added = sorted(neighbor_deals - own_deals)
 					removed = sorted(own_deals - neighbor_deals)
 					if added or removed:
-						self.show_deal_changes(neighbor_coords, city_path, added, removed, city_coords, loaded=True)
+						self.show_deal_changes(neighbor_coords, city_path, added, removed, city_coords, open_city["citySizeX"], neighbor["citySizeX"], loaded=True)
 
 		except Exception as e:
 			show_error(f"Unable to read the connections and deals of the loaded city's neighbours.\n\n{e}", no_ui=True)
@@ -5938,12 +5943,12 @@ class GameBridge(th.Thread):
 		self.send({'type': 'neighbor_saved', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1]})
 
 
-	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, loaded: bool = False) -> None:
+	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
 		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new (`added`) or cancelled (`removed`) deals with it, as types from the open city's side, so the SC4MP DLL adds or cancels them, then the utilities advisor tells the player that `mayor` of `city` agreed to `added_text` or called off the deals to `removed_text`. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. With `loaded`, the city at `city_coords` was loaded with them, so the game already has them and only the advisor speaks."""
 
 		if not self.open_city_path:
 			return
-		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'loaded': loaded})
+		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'city_size': city_size, 'neighbor_size': neighbor_size, 'loaded': loaded})
 
 
 	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:

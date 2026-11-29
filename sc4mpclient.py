@@ -7752,16 +7752,18 @@ class RegionsExportUI(tk.Toplevel):
 			self.wait_for_export_id = self.after(100, self.wait_for_export)
 			return
 
-		self.destroy()
-
 		if self.export_error is not None:
+			self.destroy()
 			show_error(f"An error occurred while exporting the region.\n\n{self.export_error}")
 			return
 
-		message = f'Exported "{self.export_region.name}" to "{self.export_folder}".'
-		if not self.synced:
-			message = f"{message}\n\nLast synchronized: {self.last_synced}"
-		messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(message))
+		# Say it's done and stay open, so another region can be exported
+		self.progress_bar["value"] = 100
+		self.last_synced_label["text"] = tk_safe(f'Exported "{self.export_region.name}".')
+		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
+		self.ok_cancel.ok_button["state"] = tk.NORMAL
 
 
 	def export(self, region: Path, folder: Path, progress=None) -> None:

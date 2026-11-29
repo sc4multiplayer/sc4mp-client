@@ -7714,7 +7714,7 @@ class ServerDetailsUI(tk.Toplevel):
 
 		while not self.destroyed:
 			try:
-				return load_json(*args, *kwargs)
+				return load_json(*args, **kwargs)
 			except json.decoder.JSONDecodeError:
 				time.sleep(1)
 

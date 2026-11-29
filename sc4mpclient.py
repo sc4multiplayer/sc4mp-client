@@ -1548,26 +1548,49 @@ def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
 		if download_size > 0 and download_size + SC4MP_OFFLINE_REGIONS_FREE_SPACE > free_space:
 			raise ClientException(f"Not enough disk space to sync the regions ({format_filesize(download_size)} needed, {format_filesize(free_space)} free).")
 
-		# Download them straight into the copy, writing to a temporary file first so a failed download doesn't leave a broken file
+		# Download them into the cache, as joining does, so the next join doesn't download them again, and link each one into the copy right away (before the cache can evict it). Written to temporary files first, so a failed download doesn't leave a broken file
 		size_downloaded = 0
 		try:
 			if downloads:
+				cache_size = directory_size(cache_path)	# measured once, as joining does
 				with server.socket() as s:
 					for checksum, filesize, relpath, chunks in s.regions_data(downloads):
+
+						cached_path = cache_path / sanitize_directory_name(checksum)
+						cached_temp_path = cached_path.with_name(cached_path.name + ".tmp")
 						destination = sanitize_relpath(offline_regions_path, relpath)
 						destination.parent.mkdir(parents=True, exist_ok=True)
 						temp_path = destination.with_name(destination.name + ".tmp")
+
+						# Make room in the cache, as joining does
+						if cached_path.exists():
+							cache_size -= cached_path.stat().st_size
+						cached_path.unlink(missing_ok=True)
+						while any(cache_path.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+							random_cache = random.choice(list(cache_path.iterdir()))
+							cache_size -= random_cache.stat().st_size
+							random_cache.unlink()
+						cache_size += filesize
+
 						try:
-							with temp_path.open("wb") as file:
+							with cached_temp_path.open("wb") as file:
 								for chunk in chunks:
 									file.write(chunk)
 									size_downloaded += len(chunk)
 									if progress is not None:
 										progress(size_downloaded, total_size)
+							cached_temp_path.replace(cached_path)	# only cache the file once its checksum has been verified
+							temp_path.unlink(missing_ok=True)
+							try:
+								os.link(cached_path, temp_path)
+							except OSError:
+								shutil.copyfile(cached_path, temp_path)	# eg. the file system doesn't support hard links
 							os.replace(temp_path, destination)
 						except Exception:
+							cached_temp_path.unlink(missing_ok=True)
 							temp_path.unlink(missing_ok=True)
 							raise
+
 						files[relpath] = {"hashcode": checksum, "size": filesize}
 		finally:
 			if downloads and offline_regions_path.exists():

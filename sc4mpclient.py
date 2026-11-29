@@ -3696,6 +3696,7 @@ class GameMonitor(th.Thread):
 	SAVE_TIMEOUT = 60			# seconds to wait for SC4 to finish writing a save before pushing what it wrote
 	NEIGHBOR_REWRITE_TIME = 60	# seconds after a push in which SC4 may still be rewriting the neighbours of the city that was saved
 	DATE_SUBFILE = "2990c1e5"	# the savegame subfile with the simulation date, which only changes in the city the player saved
+	DATE_SUBFILE_DAY_FROM_END = 17	# where the day number is in it, counted from its end
 	SAVED_CITY_WAIT = 3			# seconds without SC4 writing a savegame after which it's taken to be done saving, when it has only written neighbours
 
 
@@ -4079,6 +4080,21 @@ class GameMonitor(th.Thread):
 		except Exception as e:
 			show_error(e, no_ui=True)
 			return None
+
+
+	def get_day_from_date(self, date: bytes) -> int:
+		"""Returns the day number (a Julian day) in a savegame's simulation date subfile."""
+
+		return struct.unpack_from("<L", date, len(date) - self.DATE_SUBFILE_DAY_FROM_END)[0]
+
+
+	def get_day(self, path: Path) -> Optional[int]:
+		"""Returns the day a savegame's simulation is on, as a Julian day, or `None` if it can't be read."""
+
+		date = self.get_date(path)
+		if date is None or len(date) < self.DATE_SUBFILE_DAY_FROM_END:
+			return None
+		return self.get_day_from_date(date)
 
 
 	def get_previous_date(self, path: Path, previous_hashcode: Optional[str]) -> Optional[bytes]:
@@ -4652,9 +4668,18 @@ class GameMonitor(th.Thread):
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
 			return
 
-		# Overwrite the savegame at those coordinates, keeping its file name, since SC4 only reloads the savegames it already knows about. Use the server's file name if there isn't one
+		# Never go back in a city's game time: a savegame this launcher pushed is only replaced by one from the same day or later, so an older copy from the server can't undo what the player built since
+		day = self.get_day(cache_path)
+		for city_path in city_paths:
+			pushed_date = self.city_dates.get(city_path)
+			if day is not None and pushed_date is not None and self.get_day_from_date(pushed_date) > day:
+				print(f'[WARNING] Not replacing "{city_path.name}" with an older savegame of that city from the server.')
+				return
+
+		# Overwrite the savegame at those coordinates, keeping its file name, since SC4 only reloads the savegames it already knows about. If there's more than one, it's the one changed last, which is the one SC4 uses. Use the server's file name if there isn't one
 		if city_paths:
-			destination = city_paths.pop(0)
+			city_paths.sort(key=lambda city_path: city_path.stat().st_mtime)
+			destination = city_paths.pop()
 		else:
 			destination = sanitize_relpath(region_path.parent, relpath)
 

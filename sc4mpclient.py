@@ -3739,6 +3739,9 @@ class GameMonitor(th.Thread):
 		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
 		self.loaded_city_path = None
 
+		# Deals added to the open city live, by its savegame and the neighbour's tile, as types from its side
+		self.live_deals: dict[tuple, set[int]] = {}
+
 		# Ping
 		self.ping = None
 		self.last_ping_time = None
@@ -4933,7 +4936,7 @@ class GameMonitor(th.Thread):
 
 
 	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path):
-		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city's own savegame has (eg. ones its mayor made) aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
+		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city's own savegame has (eg. ones its mayor made), or that were added to it live, aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -4958,7 +4961,7 @@ class GameMonitor(th.Thread):
 			return None
 
 		new_deals = self.get_deals_with(new_region_view, city_coords, coords)
-		own_deals = self.get_deals_with(open_city, city_coords, coords)
+		own_deals = self.get_deals_with(open_city, city_coords, coords) | self.live_deals.get((open_path, tuple(coords)), set())
 		added = sorted(new_deals - old_deals - own_deals)
 		removed = sorted((old_deals - new_deals) & own_deals)
 		if not added and not removed:
@@ -4991,6 +4994,11 @@ class GameMonitor(th.Thread):
 			lines.append(f"Mayor {mayor_name} of {city_name} has called off your deal to {removed_text}.")
 		text = " ".join(lines)
 		print(f"- {text}")
+
+		# Deals added live aren't in the open city's savegame until it's saved, so remember them, so they can be cancelled live too
+		live_deals = self.live_deals.setdefault((self.bridge.open_city_path, tuple(coords)), set())
+		live_deals.update(added)
+		live_deals.difference_update(removed)
 
 		if self.bridge.connected():
 			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, loaded)

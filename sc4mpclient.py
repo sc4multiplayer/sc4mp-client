@@ -7487,8 +7487,8 @@ class RegionsExportUI(tk.Toplevel):
 		self.ok_cancel.ok_button = ttk.Button(self.ok_cancel, text="Export", command=self.ok, default="active")
 		self.ok_cancel.ok_button.grid(row=0, column=0, columnspan=1, padx=0, pady=5, sticky="w")
 
-		# Cancel button
-		self.ok_cancel.cancel_button = ttk.Button(self.ok_cancel, text="Cancel", command=self.destroy)
+		# Close button
+		self.ok_cancel.cancel_button = ttk.Button(self.ok_cancel, text="Close", command=self.destroy)
 		self.ok_cancel.cancel_button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
 
 		# Sync the copy first if the server is online (and the player can get its regions), otherwise export the copy as it is
@@ -7764,7 +7764,6 @@ class RegionsExportUI(tk.Toplevel):
 		self.destination_frame.entry["state"] = tk.NORMAL
 		self.destination_frame.button["state"] = tk.NORMAL
 		self.ok_cancel.ok_button["state"] = tk.NORMAL
-		self.ok_cancel.cancel_button["text"] = "Close"
 
 
 	def export(self, region: Path, folder: Path, progress=None) -> None:

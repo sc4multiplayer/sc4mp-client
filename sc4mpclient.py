@@ -7764,6 +7764,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.destination_frame.entry["state"] = tk.NORMAL
 		self.destination_frame.button["state"] = tk.NORMAL
 		self.ok_cancel.ok_button["state"] = tk.NORMAL
+		self.ok_cancel.cancel_button["text"] = "Close"
 
 
 	def export(self, region: Path, folder: Path, progress=None) -> None:

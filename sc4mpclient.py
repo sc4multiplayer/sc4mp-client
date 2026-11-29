@@ -3953,20 +3953,20 @@ class GameMonitor(th.Thread):
 			modified_paths = [path for path, hashcode in self.cities.items() if previous_cities.get(path) != hashcode]
 
 			# The SC4MP DLL says which savegame the game saved, so only that one is pushed, never the neighbours it rewrote
-			offline_path = self.bridge.offline_path
-			if self.bridge.connected() and not self.bridge.saving and offline_path:
-				saved_parts = [part for part in offline_path.replace("/", "\\").lower().split("\\") if part]
+			saved_path = self.bridge.saved_path
+			if self.bridge.connected() and not self.bridge.saving and saved_path:
+				saved_parts = [part for part in saved_path.replace("/", "\\").lower().split("\\") if part]
 				matches = [path for path in modified_paths if [path.parent.name.lower(), path.name.lower()] == saved_parts[-2:]]
 				if matches:
 					for path in matches:
 						date = self.get_date(path)
 						if date is not None:
 							self.city_dates[path] = date
-					self.pushed_saved_path = offline_path
+					self.pushed_saved_path = saved_path
 					self.last_pushed_cities = matches
 					self.last_push_time = time.time()
 					return matches
-				if offline_path == self.pushed_saved_path:
+				if saved_path == self.pushed_saved_path:
 					print(f"Not pushing {', '.join(path.name for path in modified_paths)}, rewritten by SC4 as neighbours of the city saved last.")
 					return []
 
@@ -5130,7 +5130,7 @@ class GameBridge(th.Thread):
 		self.saving = False
 
 		# The savegame the game last saved, if the DLL says (older DLLs don't)
-		self.offline_path = None
+		self.saved_path = None
 
 		# The city open in game, or `None` in the region view
 		self.city = None
@@ -5248,12 +5248,12 @@ class GameBridge(th.Thread):
 
 		elif message_type == 'pre_save':
 			print(f'- the game is saving "{name}"')
-			self.offline_path = None
+			self.saved_path = None
 			self.saving = True
 
 		elif message_type == 'saved':
-			self.offline_path = text('path') or None
-			print(f'- the game saved "{name}" ({self.offline_path})')
+			self.saved_path = text('path') or None
+			print(f'- the game saved "{name}" ({self.saved_path})')
 			self.saving = False
 			self.saved.set()
 

@@ -7420,7 +7420,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.bind("<Return>", lambda event:self.ok())
 		self.bind("<Escape>", lambda event:self.destroy())
 
-		# Last synced label
+		# Last synchronized label
 		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
 		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
 
@@ -7447,11 +7447,11 @@ class RegionsExportUI(tk.Toplevel):
 		self.folder_text = ""
 		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
 		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
-		self.destination_frame.entry.grid(row=0, column=0, columnspan=1, padx=(10,0), pady=10, sticky="we")
+		self.destination_frame.entry.grid(row=0, column=0, columnspan=1, padx=10, pady=10)
 
 		# Browse button
 		self.destination_frame.button = ttk.Button(self.destination_frame, text="Browse...", command=self.choose_destination)
-		self.destination_frame.button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
+		self.destination_frame.button.grid(row=0, column=1, columnspan=1, padx=10, pady=10)
 
 		# Ok/Cancel frame
 		self.ok_cancel = tk.Frame(self)
@@ -7459,7 +7459,7 @@ class RegionsExportUI(tk.Toplevel):
 
 		# Ok button
 		self.ok_cancel.ok_button = ttk.Button(self.ok_cancel, text="Export", command=self.ok, default="active")
-		self.ok_cancel.ok_button.grid(row=0, column=0, columnspan=1, padx=0, pady=10, sticky="w")
+		self.ok_cancel.ok_button.grid(row=0, column=0, columnspan=1, padx=0, pady=5, sticky="w")
 
 		# Cancel button
 		self.ok_cancel.cancel_button = ttk.Button(self.ok_cancel, text="Cancel", command=self.destroy)
@@ -7552,13 +7552,13 @@ class RegionsExportUI(tk.Toplevel):
 		else:
 			self.ok_cancel.ok_button["state"] = tk.DISABLED
 
-		# Last synced
+		# Last synchronized (as the server details show times)
 		last_synced = self.info.get("last_synced", None)
 		if last_synced is None:
-			self.last_synced = "Never"
+			self.last_synced = format_time_ago(None)
 		else:
-			self.last_synced = f"{last_synced} ({format_time_ago(datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S'))})"
-		self.last_synced_label["text"] = tk_safe(f"Last synced: {self.last_synced}")
+			self.last_synced = format_time_ago(datetime.strptime(last_synced, "%Y-%m-%d %H:%M:%S"))
+		self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
 
 		self.update_folder_label()
 
@@ -7645,7 +7645,7 @@ class RegionsExportUI(tk.Toplevel):
 			if not self.export(region, folder):
 				return
 			self.destroy()
-			messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(f'Exported "{region.name}" to "{folder}".\n\nLast synced: {self.last_synced}'))
+			messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(f'Exported "{region.name}" to "{folder}".\n\nLast synchronized: {self.last_synced}'))
 		except Exception as e:
 			show_error(f"An error occurred while exporting the region.\n\n{e}")
 

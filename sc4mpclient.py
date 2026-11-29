@@ -1314,9 +1314,13 @@ def has_saved_regions(server_id: str) -> bool:
 
 
 def update_saved_regions(server: Server, file_table: list, complete=False) -> None:
-	"""Updates the local copy of the regions of a server the player plays on, so they can still be exported if the server goes offline. `file_table` lists files (md5, size, relative path) as they are now in the `Regions` folder of the launch directory. If `complete` (after joining or refreshing), files that aren't listed are deleted from the copy. Errors are only logged, since a failed copy shouldn't stop the player from playing."""
+	"""Updates the local copy of the regions of a server the player plays on, so they can still be exported if the server goes offline. `file_table` lists files (md5, size, relative path) as they are now in the `Regions` folder of the launch directory. If `complete` (after joining or refreshing), files that aren't listed are deleted from the copy, except for regions the server doesn't have anymore, which are kept. Errors are only logged, since a failed copy shouldn't stop the player from playing."""
 
 	if not sc4mp_config["STORAGE"]["save_regions"]:
+		return
+
+	# Not for guests, whose cities aren't saved (the same check as the game monitor's)
+	if bool(server.guest) or server.password == "":
 		return
 
 	print("Updating the saved regions...")
@@ -1328,6 +1332,7 @@ def update_saved_regions(server: Server, file_table: list, complete=False) -> No
 
 	info = load_saved_regions_info(server.server_id)
 	files = info.get("files", {})
+	removed_regions = info.get("removed_regions", {})
 	failed = False
 
 	try:
@@ -1398,14 +1403,22 @@ def update_saved_regions(server: Server, file_table: list, complete=False) -> No
 
 			files[relpath] = [checksum, filesize]
 
-		# Delete files the server doesn't have anymore, and empty folders
+		# Delete files the server doesn't have anymore, and empty folders. Keep the regions the server removed, so they can still be exported, and note when they were removed
 		if complete:
 			relpaths = [entry[2] for entry in file_table]
+			regions = [relpath.split("/")[0] for relpath in relpaths if "/" in relpath]
+			for region in list(removed_regions.keys()):
+				if region in regions:
+					removed_regions.pop(region)
 			for path in get_fullpaths_recursively(saved_regions_path):
 				relpath = path.relative_to(saved_regions_path).as_posix()
-				if relpath not in relpaths:
-					path.unlink()
-					files.pop(relpath, None)
+				if relpath in relpaths:
+					continue
+				if "/" in relpath and relpath.split("/")[0] not in regions:
+					removed_regions.setdefault(relpath.split("/")[0], datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+					continue
+				path.unlink()
+				files.pop(relpath, None)
 			for path in sorted(saved_regions_path.rglob("*"), reverse=True):
 				if path.is_dir() and not any(path.iterdir()):
 					path.rmdir()
@@ -1429,6 +1442,7 @@ def update_saved_regions(server: Server, file_table: list, complete=False) -> No
 				if not failed:
 					info["last_synced"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 				info["files"] = files
+				info["removed_regions"] = removed_regions
 				update_json(saved_path / "saved.json", info)
 		except Exception as e:
 			print(f"[WARNING] Unable to update the saved regions. {e}")

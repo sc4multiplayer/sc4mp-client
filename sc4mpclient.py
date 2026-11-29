@@ -3728,8 +3728,8 @@ class GameMonitor(th.Thread):
 		self.last_push_time = None
 		self.pushed_saved_path = None	# the savegame the SC4MP DLL last said the game saved, once it's been pushed
 
-		# The md5's of the savegames as the game loaded them (reported by the SC4MP DLL) or as they were last pushed, by region in lower case and city tile (not file name, since SC4 renames a city's savegame when it first saves it). Sent with pushes, so the server can tell if it changed a city's neighbour deals since
-		self.loaded_hashcodes: dict[tuple[str, tuple[int, int]], str] = {}
+		# The md5's of the savegames as the game loaded them (reported by the SC4MP DLL) or as they were last pushed, by `get_city_key`. Sent with pushes, so the server can tell if it changed a city's neighbour deals since
+		self.loaded_hashcodes = {}
 
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
@@ -4618,13 +4618,10 @@ class GameMonitor(th.Thread):
 			return	# an older DLL, which doesn't send the savegame's path
 
 		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
-		region = PureWindowsPath(path).parent.name
-		name = PureWindowsPath(path).name
-		try:
-			city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / region / name
-			self.loaded_hashcodes[(region.lower(), self.get_city_tile(city_path))] = self.get_city_hashcode(city_path)
-		except Exception as e:
-			show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
+		city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name
+		key = self.get_city_key(city_path)
+		if key is not None:
+			self.loaded_hashcodes[key] = self.get_city_hashcode(city_path)
 
 
 	def show_city(self, name: str | None) -> None:
@@ -4765,12 +4762,15 @@ class GameMonitor(th.Thread):
 		return cities
 
 
-	def get_city_tile(self, city_path: Path) -> tuple[int, int]:
-		"""The tile of the city in a savegame."""
+	def get_city_key(self, city_path: Path):
+		"""The region (in lower case) and tile of the city in a savegame, or `None` if it can't be read. It keys `loaded_hashcodes` instead of the file name, since SC4 renames a city's savegame when it first saves it."""
 
-		with SC4Savegame(city_path, error_callback=None) as savegame:
-			city = savegame.get_SC4ReadRegionalCity()
-			return city["tileXLocation"], city["tileYLocation"]
+		try:
+			with SC4Savegame(city_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			return city_path.parent.name.lower(), (city["tileXLocation"], city["tileYLocation"])
+		except Exception:
+			return None
 
 
 	def get_city_hashcode(self, city_path: Path) -> str:
@@ -4863,13 +4863,8 @@ class GameMonitor(th.Thread):
 
 		with self.server.socket() as s:
 
-			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known)
-			keys = []
-			for path in save_city_paths:
-				try:
-					keys.append((path.parent.name.lower(), self.get_city_tile(path)))
-				except Exception:
-					keys.append(None)	# not known, so the server handles the push as from an older launcher
+			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known, which the server handles like a push from an older launcher)
+			keys = [self.get_city_key(path) for path in save_city_paths]
 			s.save(base_hashcodes=[self.loaded_hashcodes.get(key) for key in keys])
 			pushed_hashcodes = [self.get_city_hashcode(path) for path in save_city_paths]
 

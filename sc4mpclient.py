@@ -1446,8 +1446,8 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 	return not failed
 
 
-def sync_offline_regions(server: Server) -> None:
-	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't."""
+def sync_offline_regions(server: Server, progress=None) -> None:
+	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't. `progress` is called with the bytes downloaded and the bytes to download, as the files are downloaded."""
 
 	print("Synchronizing the offline regions...")
 
@@ -1482,6 +1482,7 @@ def sync_offline_regions(server: Server) -> None:
 		raise ClientException(f"Not enough disk space to sync the regions ({format_filesize(download_size)} needed, {format_filesize(free_space)} free).")
 
 	# Download them straight into the copy, writing to a temporary file first so a failed download doesn't leave a broken file
+	size_downloaded = 0
 	try:
 		if downloads:
 			with server.socket() as s:
@@ -1493,6 +1494,9 @@ def sync_offline_regions(server: Server) -> None:
 						with temp_path.open("wb") as file:
 							for chunk in chunks:
 								file.write(chunk)
+								size_downloaded += len(chunk)
+								if progress is not None:
+									progress(size_downloaded, download_size)
 						os.replace(temp_path, destination)
 					except Exception:
 						temp_path.unlink(missing_ok=True)
@@ -7209,8 +7213,11 @@ class ServerListUI(tk.Frame):
 		# Create the context menu
 		menu.add_command(label="Connect", command=self.connect, font=("Segoe UI", 9, "bold"))
 		menu.add_command(label="Refresh", command=self.root.refresh)
-		if "Offline" not in self.worker.servers[server_id].categories:
+		online = "Offline" not in self.worker.servers[server_id].categories
+		if online or has_offline_regions(server_id):
 			menu.add_separator()
+			menu.add_command(label="Export...", command=self.export)
+		if online:
 			menu.add_command(label="Details...", command=self.details)
 		#TODO add "View..." submenu
 		#TODO add "Sort by..." submenu
@@ -7336,6 +7343,8 @@ class RegionsExportUI(tk.Toplevel):
 		self.server_name = server.server_name
 		self.sync_error = None
 		self.syncing = False
+		self.size_downloaded = 0
+		self.download_size = 0
 
 		# Title
 		self.title(self.server_name)
@@ -7358,9 +7367,14 @@ class RegionsExportUI(tk.Toplevel):
 		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
 		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
 
+		# Progress bar (while synchronizing)
+		self.progress_bar = ttk.Progressbar(self, orient='horizontal', mode='indeterminate', maximum=100)
+		self.progress_bar.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+		self.progress_bar.grid_remove()
+
 		# Region frame
 		self.region_frame = tk.LabelFrame(self, text="Region")
-		self.region_frame.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+		self.region_frame.grid(row=3, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
 
 		# Region combo box
 		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=47, state="readonly")
@@ -7369,16 +7383,18 @@ class RegionsExportUI(tk.Toplevel):
 
 		# Destination frame
 		self.destination_frame = tk.LabelFrame(self, text="Destination")
-		self.destination_frame.grid(row=3, column=0, columnspan=3, padx=10, pady=10, sticky="we")
+		self.destination_frame.grid(row=4, column=0, columnspan=3, padx=10, pady=10, sticky="we")
 
 		# Destination button (SimCity 4's own regions folder by default, so the region shows up in single-player)
 		self.destination = Path("~/Documents/SimCity 4/Regions").expanduser()
 		self.destination_frame.button = ttk.Button(self.destination_frame, text="Choose destination...", command=self.choose_destination)
 		self.destination_frame.button.grid(row=0, column=0, columnspan=1, padx=10, pady=(10,0), sticky="w")
 
-		# Folder label (the full path of the folder the region is exported to)
-		self.destination_frame.label = ttk.Label(self.destination_frame, text="", wraplength=400)
-		self.destination_frame.label.grid(row=1, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+		# Folder entry (the full path of the folder the region is exported to, which can't be edited, like the invite link)
+		self.folder_text = ""
+		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
+		self.destination_frame.entry.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
+		self.destination_frame.entry.grid(row=1, column=0, columnspan=1, padx=10, pady=10, sticky="we")
 
 		# Ok/Cancel frame
 		self.ok_cancel = tk.Frame(self)
@@ -7398,27 +7414,49 @@ class RegionsExportUI(tk.Toplevel):
 			self.last_synced_label["text"] = "Synchronizing regions..."
 			self.region_frame.combo_box["state"] = tk.DISABLED
 			self.ok_cancel.ok_button["state"] = tk.DISABLED
+			self.progress_bar.grid()
+			self.progress_bar.start(2)
 			th.Thread(target=self.sync, daemon=True).start()
 			self.after(100, self.wait_for_sync)
-			center_window(self)
 		else:
 			self.load()
+
+		center_window(self)
 
 
 	def sync(self):
 
 		try:
-			sync_offline_regions(self.server)
+			sync_offline_regions(self.server, progress=self.report_progress)
 		except Exception as e:
 			self.sync_error = e
 		self.syncing = False
 
 
+	def report_progress(self, size_downloaded, download_size):
+		"""Called by the sync thread. The window shows it in `wait_for_sync`, since only the main thread can change the window."""
+
+		self.size_downloaded = size_downloaded
+		self.download_size = download_size
+
+
 	def wait_for_sync(self):
 
 		if self.syncing:
+			if self.download_size > 0:
+				percent = math.floor(100 * (self.size_downloaded / self.download_size))
+				if self.progress_bar["mode"] != "determinate":
+					self.progress_bar.stop()
+					self.progress_bar["mode"] = "determinate"
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Synchronizing regions... ({percent}%)"
 			self.after(100, self.wait_for_sync)
 			return
+
+		# Left full rather than hidden, so the window doesn't change size
+		self.progress_bar.stop()
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 100
 
 		self.region_frame.combo_box["state"] = "readonly"
 		self.ok_cancel.ok_button["state"] = tk.NORMAL
@@ -7461,7 +7499,8 @@ class RegionsExportUI(tk.Toplevel):
 
 		self.update_folder_label()
 
-		center_window(self)
+		# Fit the last synced text, which can be longer if the sync failed (`center_window` fixes the size)
+		self.geometry("")
 
 
 	def get_folder(self) -> Optional[Path]:
@@ -7475,7 +7514,7 @@ class RegionsExportUI(tk.Toplevel):
 		name = f"{self.server_name} - {region.name}"
 		last_synced = self.info.get("last_synced", None)
 		if last_synced is not None:
-			name = f"{name} - {datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S').strftime('%Y-%m-%d %H-%M-%S')}"
+			name = f"{name} - {datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S').strftime('%Y%m%d%H%M%S')}"
 
 		# Characters Windows doesn't allow in folder names
 		name = sanitize_directory_name(name)
@@ -7490,12 +7529,27 @@ class RegionsExportUI(tk.Toplevel):
 
 		folder = self.get_folder()
 		if folder is None:
-			self.destination_frame.label["text"] = ""
+			self.folder_text = ""
 		else:
-			self.destination_frame.label["text"] = tk_safe(str(folder))
+			self.folder_text = str(folder)
+		self.destination_frame.entry.delete(0, "end")
+		self.destination_frame.entry.insert(0, self.folder_text)
 
-		# Resize to fit the path (`center_window` fixes the size)
-		self.geometry("")
+
+	def reset_entrybox(self, entrybox: ttk.Entry):
+		"""Puts the folder back if it was edited (as `ServerDetailsUI.reset_entrybox` does for the invite link)."""
+
+		try:
+
+			if entrybox.get() != self.folder_text:
+				entrybox.delete(0, "end")
+				entrybox.insert(0, self.folder_text)
+
+			self.after(100, lambda: self.reset_entrybox(entrybox))
+
+		except Exception:
+
+			pass	# the window was closed
 
 
 	def choose_destination(self):

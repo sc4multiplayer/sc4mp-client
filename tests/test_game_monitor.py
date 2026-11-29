@@ -79,6 +79,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={})
 		for name in ("replace_city", "get_city_hashcode"):
 			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
+		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
 
 		# The player saves again before the launcher checks the savegames
 		harness.make_savegame(template, path, x=16, y=16, city="Alpacaville", mayor="Alice", date=3)

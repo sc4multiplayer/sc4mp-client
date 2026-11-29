@@ -706,8 +706,8 @@ def create_subdirectories() -> None:
 		file.write("Deleting these files can cause you to lose access to your claims in servers you've joined. Only delete them if you know what you're doing.\n\nSharing these files with someone else will let that person access all your claims and mess with your cities. Don't do it!")
 	with open(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___", "w") as file:
 		file.write("Deleting these files will make you unable to restore the salvaged savegames stored here. If you don't care about that, then go ahead and delete them.")
-	with open(launchdir / "_Saved" / "___DO NOT DELETE THESE FILES___", "w") as file:
-		file.write("These are copies of the regions you've played in on each server, so you can export them from the server browser, even after a server goes offline. Deleting them will make you unable to export those regions. If you don't care about that, then go ahead and delete them.")
+	with open(launchdir / "_Saved" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the regions you've played in on each server, so you can export them from the server browser, even after a server goes offline.\n\nIt's safe to delete these files, but then you won't be able to export those regions.")
 
 
 def load_database():

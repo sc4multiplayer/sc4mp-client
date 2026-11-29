@@ -1375,7 +1375,7 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 						os.link(cached_path, temp_path)
 						linked = True
 					except OSError:
-						pass	# eg. the file system doesn't support hard links
+						source = cached_path	# eg. the file system doesn't support hard links, so copy the cached file instead, since the launcher changes some files in the launch directory (eg. `region.ini`)
 
 				# Otherwise copy the file from the launch directory, checking it's still the version listed (SC4 may have changed it meanwhile)
 				if not linked:
@@ -1449,7 +1449,7 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 def sync_offline_regions(server: Server) -> None:
 	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't."""
 
-	print("Syncing the offline regions...")
+	print("Synchronizing the offline regions...")
 
 	# Private servers only send their regions to their mayors
 	if server.private:
@@ -7338,7 +7338,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.syncing = False
 
 		# Title
-		self.title("Export region")
+		self.title(self.server_name)
 
 		# Icon
 		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
@@ -7354,13 +7354,9 @@ class RegionsExportUI(tk.Toplevel):
 		self.bind("<Return>", lambda event:self.ok())
 		self.bind("<Escape>", lambda event:self.destroy())
 
-		# Server label
-		self.label = ttk.Label(self, text=tk_safe(self.server_name), wraplength=420)
-		self.label.grid(row=0, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
-
 		# Last synced label
 		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
-		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(5,0), sticky="w")
+		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
 
 		# Region frame
 		self.region_frame = tk.LabelFrame(self, text="Region")
@@ -7399,7 +7395,7 @@ class RegionsExportUI(tk.Toplevel):
 		# Sync the copy first if the server is online, otherwise export the copy as it is
 		if online:
 			self.syncing = True
-			self.last_synced_label["text"] = "Syncing with the server..."
+			self.last_synced_label["text"] = "Synchronizing regions..."
 			self.region_frame.combo_box["state"] = tk.DISABLED
 			self.ok_cancel.ok_button["state"] = tk.DISABLED
 			th.Thread(target=self.sync, daemon=True).start()
@@ -7457,7 +7453,10 @@ class RegionsExportUI(tk.Toplevel):
 			self.last_synced = f"{last_synced} ({format_time_ago(datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S'))})"
 		text = f"Last synced: {self.last_synced}"
 		if self.sync_error is not None:
-			text = f"Unable to sync with the server, so this is the copy from the last sync.\n{self.sync_error}\n\n{text}"
+			if last_synced is None:
+				text = f"Unable to synchronize regions.\n{self.sync_error}"
+			else:
+				text = f"Unable to synchronize regions, so this is the copy from the last time they were.\n{self.sync_error}\n\n{text}"
 		self.last_synced_label["text"] = tk_safe(text)
 
 		self.update_folder_label()

@@ -5407,6 +5407,8 @@ class GameBridge(th.Thread):
 
 		elif message_type == 'saved':
 			self.saved_path = text('path') or None
+			if self.saved_path:
+				self.open_city_path = self.saved_path	# SC4 renames a city's savegame when it first saves it
 			print(f'- the game saved "{name}" ({self.saved_path})')
 			self.saving = False
 			self.saved.set()

@@ -118,7 +118,8 @@ SC4MP_CONFIG_DEFAULTS = [
 	("STORAGE", [
 
 		("storage_path", Path("_SC4MP").absolute()),
-		("cache_size", 8000)
+		("cache_size", 8000),
+		("offline_regions", True)
 
 	]),
 	("SC4", [
@@ -157,12 +158,17 @@ SC4MP_RISKY_FILE_EXTENSIONS = [".bat", ".bin", ".cmd", ".com", ".cpl", ".dll",
 
 SC4MP_URL_PREFIX = "sc4mp://"
 
+SC4MP_OFFLINE_REGIONS_FREE_SPACE = 500000000	# bytes of disk space to leave free when saving copies of regions
+
 SC4MP_SERVERS_DOMAIN = "servers.sc4mp.org"
 SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 
 sc4mp_ui = None
 
 sc4mp_current_server = None
+
+sc4mp_offline_regions_locks = {}	# by server ID, so the copy of a server's regions isn't updated by two threads at once (eg. exporting while the game monitor saves)
+sc4mp_offline_regions_locks_lock = th.Lock()
 
 sc4mp_game_monitor_x = 10
 sc4mp_game_monitor_y = 40
@@ -667,6 +673,7 @@ def create_subdirectories() -> None:
 		Path("_Configs"),
 		Path("_Database"),
 		Path("_Salvage"),
+		Path("_Offline"),
 		Path("_Temp"),
 		Path("_Temp") / "ServerList",
 		Path("Plugins"),
@@ -697,6 +704,8 @@ def create_subdirectories() -> None:
 		file.write("This folder holds what the launcher knows about the servers you've joined, including the login details that show those servers it's you.\n\nIt's not safe to delete. Without these files, you can lose access to the cities you've claimed on those servers.\n\nDon't share these files with anyone. They would let that person log in as you and change your cities.")
 	with open(launchdir / "_Salvage" / "_README.txt", "w") as file:
 		file.write("This folder holds copies of the cities you saved on servers. Each copy is deleted as soon as the server accepts the save, so the ones left here are from saves that failed. The next time you join that server, the latest of them is put in the Downloads region, so you can get your city back.\n\nIt's safe to delete these files if you don't need those cities anymore.")
+	with open(launchdir / "_Offline" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the regions of each server you've played on or exported regions from, so you can export them from the server browser, even after a server goes offline.\n\nIt's safe to delete these files, but then you won't be able to export those regions.")
 
 	# Replaced by the readme files above
 	(launchdir / "_Cache" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
@@ -1285,6 +1294,315 @@ def prep_region_config(path):
 	except Exception as e:
 
 		raise ClientException(f"Failed to prepare region config at {path}.") from e
+
+
+def get_offline_regions_path(server_id: str) -> Path:
+	"""Returns the path to the local copy of a server's regions (see `update_offline_regions`)."""
+	return Path(SC4MP_LAUNCHPATH) / "_Offline" / sanitize_directory_name(server_id)
+
+
+def load_offline_regions_info(server_id: str) -> dict:
+	"""Returns the note kept with the local copy of a server's regions (server name, address, when it was last synced and its files), or an empty dictionary if there's no copy."""
+	return load_json(get_offline_regions_path(server_id) / "offline.json")
+
+
+def has_offline_regions(server_id: str) -> bool:
+	"""Whether there's a local copy of a server's regions that can be exported."""
+	return (get_offline_regions_path(server_id) / "offline.json").exists()
+
+
+def get_offline_regions_lock(server_id: str) -> th.RLock:
+	"""Returns the lock for the local copy of a server's regions (see `update_offline_regions`)."""
+
+	with sc4mp_offline_regions_locks_lock:
+		return sc4mp_offline_regions_locks.setdefault(server_id, th.RLock())
+
+
+def can_sync_offline_regions(server: Server) -> bool:
+	"""Whether the player can download a server's regions to export them: it's online, and if it's private, they've joined it (and have its password, if it has one)."""
+
+	if "Offline" in server.categories:
+		return False
+
+	if not server.private:
+		return True
+
+	if "user_id" not in sc4mp_servers_database.get(server.server_id, {}):
+		return False
+
+	if server.password_enabled and not server.password:
+		return False
+
+	return True
+
+
+def can_export_regions(server: Server) -> bool:
+	"""Whether the Export button is enabled for a server: its regions can be synced, or there's a copy of them."""
+	return can_sync_offline_regions(server) or has_offline_regions(server.server_id)
+
+
+def update_offline_regions(server: Server, file_table: list, complete=False, force=False, progress=None) -> bool:
+	"""Updates the local copy of the regions of a server the player plays on, so they can still be exported if the server goes offline. `file_table` lists files (md5, size, relative path) as they are now in the `Regions` folder of the launch directory. If `complete` (after joining or refreshing), files that aren't listed are deleted from the copy, except for regions the server doesn't have anymore, which are kept. If `force` (when exporting), the copy is updated even if the setting is off or the player is a guest. `progress` is called with the bytes linked or copied so far. Errors are only logged, since a failed copy shouldn't stop the player from playing. Returns whether the copy was updated."""
+
+	if not force:
+
+		if not sc4mp_config["STORAGE"]["offline_regions"]:
+			return False
+
+		# Not for guests, whose cities aren't saved (the same check as the game monitor's)
+		if bool(server.guest) or server.password == "":
+			return False
+
+	# One at a time. Exporting waits, but joining and the game monitor don't, since the export's sync downloads their files anyway
+	lock = get_offline_regions_lock(server.server_id)
+	if not lock.acquire(blocking=force):
+		print("[WARNING] Not updating the offline regions, since they're being updated already.")
+		return False
+
+	print("Updating the offline regions...")
+
+	offline_path = get_offline_regions_path(server.server_id)
+	offline_regions_path = offline_path / "Regions"
+	regions_path = Path(SC4MP_LAUNCHPATH) / "Regions"
+	cache_path = Path(SC4MP_LAUNCHPATH) / "_Cache"
+
+	info = load_offline_regions_info(server.server_id)
+	files = info.get("files", {})
+	regions = info.get("regions", {})
+	failed = False
+	stopped = False	# by `progress` (an export window closed), so what was copied is kept for the next try
+
+	try:
+
+		# Only the files that changed since the copy was last updated
+		updates = []
+		copy_size = 0
+		for checksum, filesize, relpath in file_table:
+			if files.get(relpath) == {"hashcode": checksum, "size": filesize} and (offline_regions_path / relpath).exists():
+				continue
+			updates.append((checksum, filesize, relpath))
+			cached_path = cache_path / sanitize_directory_name(checksum)
+			if not (cached_path.exists() and cached_path.stat().st_size == filesize):
+				copy_size += filesize
+
+		# Don't fill up the disk (files linked from the cache take no space)
+		free_space = shutil.disk_usage(SC4MP_LAUNCHPATH).free
+		if copy_size > 0 and copy_size + SC4MP_OFFLINE_REGIONS_FREE_SPACE > free_space:
+			print(f"[WARNING] Not enough disk space to update the offline regions ({format_filesize(copy_size)} needed, {format_filesize(free_space)} free).")
+			failed = True
+			return False
+
+		offline_regions_path.mkdir(parents=True, exist_ok=True)
+
+		size_updated = 0
+		for checksum, filesize, relpath in updates:
+
+			source = sanitize_relpath(regions_path, relpath)
+			destination = sanitize_relpath(offline_regions_path, relpath)
+			cached_path = cache_path / sanitize_directory_name(checksum)
+
+			# Write to a temporary file first, so a failed copy doesn't leave a broken file in the copy
+			destination.parent.mkdir(parents=True, exist_ok=True)
+			temp_path = destination.with_name(destination.name + ".tmp")
+			temp_path.unlink(missing_ok=True)
+
+			try:
+
+				# Hard link the cached file if there is one, so the copy takes no extra disk space. Cached files are never changed, only replaced, so this is safe.
+				# Only files SC4 never opens are linked (the copies in the launch directory, which SC4 writes to, are always copied)
+				linked = False
+				if cached_path.exists() and cached_path.stat().st_size == filesize:
+					try:
+						os.link(cached_path, temp_path)
+						linked = True
+					except OSError:
+						source = cached_path	# eg. the file system doesn't support hard links, so copy the cached file instead, since the launcher changes some files in the launch directory (eg. `region.ini`)
+
+				# Otherwise copy the file from the launch directory, checking it's still the version listed (SC4 may have changed it meanwhile)
+				if not linked:
+					if not source.exists():
+						continue	# eg. a file the player chose not to download
+					hash_md5 = hashlib.md5()
+					with source.open("rb") as rfile, temp_path.open("wb") as wfile:
+						for chunk in iter(lambda: rfile.read(SC4MP_BUFFER_SIZE * 256), b""):
+							hash_md5.update(chunk)
+							wfile.write(chunk)
+					if hash_md5.hexdigest() != checksum:
+						print(f'[WARNING] Not saving "{relpath}", since it changed while it was being copied.')
+						temp_path.unlink()
+						failed = True
+						continue
+
+				os.replace(temp_path, destination)
+
+			except Exception:
+				temp_path.unlink(missing_ok=True)
+				raise
+
+			files[relpath] = {"hashcode": checksum, "size": filesize}
+
+			size_updated += filesize
+			if progress is not None:
+				try:
+					progress(size_updated)
+				except Exception:
+					stopped = True
+					raise
+
+		# Delete files the server doesn't have anymore, and empty folders. Keep the regions the server removed, so they can still be exported, and note when they were removed
+		if complete:
+			relpaths = [entry[2] for entry in file_table]
+			server_regions = [relpath.split("/")[0] for relpath in relpaths if "/" in relpath]
+			for region in server_regions:
+				regions.setdefault(region, {}).pop("removed", None)
+			for path in get_fullpaths_recursively(offline_regions_path):
+				relpath = path.relative_to(offline_regions_path).as_posix()
+				if relpath in relpaths:
+					continue
+				if "/" in relpath and relpath.split("/")[0] not in server_regions:
+					regions.setdefault(relpath.split("/")[0], {}).setdefault("removed", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+					continue
+				path.unlink()
+				files.pop(relpath, None)
+			for path in sorted(offline_regions_path.rglob("*"), reverse=True):
+				if path.is_dir() and not any(path.iterdir()):
+					path.rmdir()
+
+	except Exception as e:
+
+		failed = True
+		print(f"[WARNING] Unable to update the offline regions. {e}")
+
+	finally:
+
+		# Keep the note up to date with the files that were saved, even if some failed. If the first copy failed, delete what was copied, since it can't be exported anyway (unless it was stopped, so the next try goes on from there)
+		try:
+			if failed and "last_synced" not in info and not stopped:
+				shutil.rmtree(offline_path, ignore_errors=True)
+			elif offline_regions_path.exists():
+				info["server_id"] = server.server_id
+				info["server_name"] = server.server_name
+				info["host"] = server.host
+				info["port"] = server.port
+				if not failed:
+					info["last_synced"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+				info["files"] = files
+				info["regions"] = regions
+				update_json(offline_path / "offline.json", info)
+		except Exception as e:
+			print(f"[WARNING] Unable to update the offline regions. {e}")
+
+		lock.release()
+
+	return not failed
+
+
+def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
+	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't. `progress` is called with the bytes of the files that changed downloaded or copied so far, and in all. `waiting` is called if it has to wait for another update of the copy to finish first."""
+
+	# One at a time, also with the game monitor's updates
+	lock = get_offline_regions_lock(server.server_id)
+	if lock.acquire(blocking=False):
+		lock.release()
+	else:
+		print("Waiting for the offline regions to finish updating...")
+		if waiting is not None:
+			waiting()
+	with lock:
+
+		print("Synchronizing the offline regions...")
+
+		# Private servers only send their regions to their mayors
+		if server.private:
+			server.authenticate()
+
+		with server.socket() as s:
+			file_table = s.regions_table()
+
+		offline_path = get_offline_regions_path(server.server_id)
+		offline_regions_path = offline_path / "Regions"
+		cache_path = Path(SC4MP_LAUNCHPATH) / "_Cache"
+
+		info = load_offline_regions_info(server.server_id)
+		files = info.get("files", {})
+
+		# Only the files that changed and aren't cached (`update_offline_regions` links the cached ones)
+		downloads = []
+		total_size = 0	# of the files that changed, downloaded or cached, for the progress bar
+		for checksum, filesize, relpath in file_table:
+			if files.get(relpath) == {"hashcode": checksum, "size": filesize} and (offline_regions_path / relpath).exists():
+				continue
+			total_size += filesize
+			cached_path = cache_path / sanitize_directory_name(checksum)
+			if cached_path.exists() and cached_path.stat().st_size == filesize:
+				continue
+			downloads.append([checksum, filesize, relpath])
+
+		# Report the start, which also stops here if the export window was closed while this waited for the lock or the file table
+		if progress is not None:
+			progress(0, total_size)
+
+		# Don't fill up the disk
+		download_size = sum(entry[1] for entry in downloads)
+		free_space = shutil.disk_usage(SC4MP_LAUNCHPATH).free
+		if download_size > 0 and download_size + SC4MP_OFFLINE_REGIONS_FREE_SPACE > free_space:
+			raise ClientException(f"Not enough disk space to sync the regions ({format_filesize(download_size)} needed, {format_filesize(free_space)} free).")
+
+		# Download them into the cache, as joining does, so the next join doesn't download them again, and link each one into the copy right away (before the cache can evict it). Written to temporary files first, so a failed download doesn't leave a broken file
+		size_downloaded = 0
+		try:
+			if downloads:
+				cache_size = directory_size(cache_path)	# measured once, as joining does
+				with server.socket() as s:
+					for checksum, filesize, relpath, chunks in s.regions_data(downloads):
+
+						cached_path = cache_path / sanitize_directory_name(checksum)
+						cached_temp_path = cached_path.with_name(cached_path.name + ".tmp")
+						destination = sanitize_relpath(offline_regions_path, relpath)
+						destination.parent.mkdir(parents=True, exist_ok=True)
+						temp_path = destination.with_name(destination.name + ".tmp")
+
+						# Make room in the cache, as joining does
+						if cached_path.exists():
+							cache_size -= cached_path.stat().st_size
+						cached_path.unlink(missing_ok=True)
+						while any(cache_path.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+							random_cache = random.choice(list(cache_path.iterdir()))
+							cache_size -= random_cache.stat().st_size
+							random_cache.unlink()
+						cache_size += filesize
+
+						try:
+							with cached_temp_path.open("wb") as file:
+								for chunk in chunks:
+									file.write(chunk)
+									size_downloaded += len(chunk)
+									if progress is not None:
+										progress(size_downloaded, total_size)
+							cached_temp_path.replace(cached_path)	# only cache the file once its checksum has been verified
+							temp_path.unlink(missing_ok=True)
+							try:
+								os.link(cached_path, temp_path)
+							except OSError:
+								shutil.copyfile(cached_path, temp_path)	# eg. the file system doesn't support hard links
+							os.replace(temp_path, destination)
+						except Exception:
+							cached_temp_path.unlink(missing_ok=True)
+							temp_path.unlink(missing_ok=True)
+							raise
+
+						files[relpath] = {"hashcode": checksum, "size": filesize}
+		finally:
+			if downloads and offline_regions_path.exists():
+				info["files"] = files
+				update_json(offline_path / "offline.json", info)
+
+		# Link the cached files, delete the files the server doesn't have anymore, and note when the copy was synced
+		update_progress = None
+		if progress is not None:
+			update_progress = lambda size_updated: progress(size_downloaded + size_updated, total_size)
+		if not update_offline_regions(server, file_table, complete=True, force=True, progress=update_progress):
+			raise ClientException("Unable to update the offline regions. See the log for details.")
 
 
 def format_download_size(size):
@@ -1894,6 +2212,7 @@ class ServerList(th.Thread):
 					if server_id == "" or server_id not in self.servers.keys():
 						self.ui.connect_button['state'] = tk.DISABLED
 						self.ui.details_button['state'] = tk.DISABLED
+						self.ui.export_button['state'] = tk.DISABLED
 						self.ui.address_label["text"] = ""
 						self.ui.description_label["text"] = ""
 						self.ui.url_label["text"] = ""
@@ -1907,6 +2226,11 @@ class ServerList(th.Thread):
 							self.ui.address_label["text"] = self.servers[server_id].host + ":" + str(self.servers[server_id].port)
 							self.ui.address_label["fg"] = "gray"
 							self.ui.details_button['state'] = tk.NORMAL
+						# Online servers are synced before exporting, offline ones need a copy
+						if can_export_regions(self.servers[server_id]):
+							self.ui.export_button['state'] = tk.NORMAL
+						else:
+							self.ui.export_button['state'] = tk.DISABLED
 						self.ui.description_label["text"] = self.servers[server_id].server_description
 						self.ui.url_label["text"] = self.servers[server_id].server_url
 
@@ -2980,6 +3304,10 @@ class ServerLoader(th.Thread):
 				with self.server.socket() as s:
 					file_table = s.file_table(target)
 
+				# For the local copy of the regions (see `update_offline_regions`)
+				if target == "regions":
+					self.regions_file_table = file_table
+
 				# Get total download size
 				size = sum([entry[1] for entry in file_table])
 
@@ -3256,6 +3584,9 @@ class ServerLoader(th.Thread):
 
 		# Path to regions directory
 		regions_directory = Path(SC4MP_LAUNCHPATH) / "Regions"
+
+		# Update the local copy of the regions first, so it gets the region configs as the server has them, before the "[SC4MP]" prefix is added below
+		update_offline_regions(self.server, self.regions_file_table, complete=True)
 
 		# Loop through the server regions, add them to the server regions instance variable and add prefixes to the region names in the region config files
 		for child in regions_directory.iterdir():
@@ -4343,6 +4674,8 @@ class GameMonitor(th.Thread):
 		# Update the savegames the game monitor knows about, so the downloaded savegame isn't pushed back to the server
 		self.cities[destination] = self.get_city_hashcode(destination)
 
+		self.save_offline_regions([destination])
+
 		# Only in the console, since the status should only show the player's own saves
 		print(f'- downloaded "{relpath}" at {coords} to "{destination.name}"')
 
@@ -4535,9 +4868,26 @@ class GameMonitor(th.Thread):
 				self.report(self.PREFIX, f'Saved successfully at {datetime.now().strftime("%H:%M")}.', color="green") #TODO keep track locally of the client's claims
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
+				self.save_offline_regions(save_city_paths)
 			else:
 				self.report(self.PREFIX + "[WARNING] ", f"Save push failed! {response}", color="red")
 				self.set_overlay_state("not-saved")
+
+
+	def save_offline_regions(self, city_paths: list[Path]) -> None:
+		"""Updates the local copy of the regions with savegames the player saved or downloaded (see `update_offline_regions`)."""
+
+		if not sc4mp_config["STORAGE"]["offline_regions"]:
+			return
+
+		try:
+			regions_path = Path(SC4MP_LAUNCHPATH) / "Regions"
+			file_table = [(self.cities[path], path.stat().st_size, path.relative_to(regions_path).as_posix()) for path in city_paths]
+		except Exception as e:
+			print(f"[WARNING] Unable to update the offline regions. {e}")
+			return
+
+		update_offline_regions(self.server, file_table)
 
 
 	def backup_city(self, city_path: Path) -> None:
@@ -5233,6 +5583,9 @@ class RegionsRefresher(th.Thread):
 				with self.server.socket() as s:
 					file_table = s.regions_table()
 
+				# For the local copy of the regions (see `update_offline_regions`)
+				regions_file_table = file_table
+
 				# Get total download size
 				size = sum([entry[1] for entry in file_table])
 
@@ -5364,6 +5717,9 @@ class RegionsRefresher(th.Thread):
 
 				# Report
 				self.report("", "Refreshing regions...")
+
+				# Before the region configs are changed
+				update_offline_regions(self.server, regions_file_table, complete=True)
 
 				# Prep region configs
 				for region in self.server.regions:
@@ -5842,8 +6198,8 @@ class StorageSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 250)
-		self.minsize(450, 250)
+		self.maxsize(450, 320)
+		self.minsize(450, 320)
 		self.grid()
 		center_window(self)
 
@@ -5874,6 +6230,16 @@ class StorageSettingsUI(tk.Toplevel):
 		# Path label
 		self.path_frame.label = ttk.Label(self.path_frame, text='Do NOT change this to your normal launch directory, or else your plugins \nand regions will be deleted!')
 		self.path_frame.label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0,10), sticky="w")
+
+		# Offline regions frame
+		self.offline_regions_frame = tk.LabelFrame(self, text="Offline regions")
+		self.offline_regions_frame.grid(row=1, column=0, columnspan=3, padx=10, pady=0, sticky="we")
+
+		# Offline regions checkbutton
+		self.offline_regions_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["STORAGE"]["offline_regions"])
+		self.offline_regions_frame.checkbutton = ttk.Checkbutton(self.offline_regions_frame, text="Keep offline copies", onvalue=True, offvalue=False, variable=self.offline_regions_frame.checkbutton_variable)
+		self.offline_regions_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+		self.config_update.append((self.offline_regions_frame.checkbutton_variable, "offline_regions"))
 
 		# Cache size frame
 		self.cache_size_frame = tk.LabelFrame(self, text="Cache size")
@@ -6869,6 +7235,13 @@ class ServerListUI(tk.Frame):
 		self.details_button.grid(row=0, column=99, columnspan=1, padx=(15,20), pady=10, sticky="se")
 
 
+		# Export button (exports the local copy of the regions, also for servers that went offline)
+
+		self.export_button = ttk.Button(self.server_options, text="Export", command=self.export)
+		self.export_button['state'] = tk.DISABLED
+		self.export_button.grid(row=0, column=98, columnspan=1, padx=(15,0), pady=10, sticky="se")
+
+
 		# Refresh / connect frame
 
 		self.refresh_connect = tk.Frame(self)
@@ -6931,8 +7304,12 @@ class ServerListUI(tk.Frame):
 		# Create the context menu
 		menu.add_command(label="Connect", command=self.connect, font=("Segoe UI", 9, "bold"))
 		menu.add_command(label="Refresh", command=self.root.refresh)
-		if "Offline" not in self.worker.servers[server_id].categories:
+		online = "Offline" not in self.worker.servers[server_id].categories
+		if online or can_export_regions(self.worker.servers[server_id]):
 			menu.add_separator()
+		if can_export_regions(self.worker.servers[server_id]):
+			menu.add_command(label="Export...", command=self.export)
+		if online:
 			menu.add_command(label="Details...", command=self.details)
 		#TODO add "View..." submenu
 		#TODO add "Sort by..." submenu
@@ -6971,6 +7348,21 @@ class ServerListUI(tk.Frame):
 	def details(self):
 
 		ServerDetailsUI(self.worker.servers[self.tree.focus()])
+
+
+	def export(self):
+
+		server_id = self.tree.focus()
+		if server_id == "":
+			return
+		server = self.worker.servers[server_id]
+		if not can_export_regions(server):
+			return
+		sync = can_sync_offline_regions(server)
+		if not sync and "last_synced" not in load_offline_regions_info(server_id):
+			show_error("The regions of this server were never completely synchronized, so they can't be exported.")
+			return
+		RegionsExportUI(server, sync)
 
 
 	def connect(self):
@@ -7027,6 +7419,417 @@ class ServerListUI(tk.Frame):
 			sc4mp_config.update()
 
 		return super().destroy()
+
+
+class RegionsExportUI(tk.Toplevel):
+	"""Exports one region from the local copy of a server's regions (see `update_offline_regions`) as a normal SimCity 4 region, to be played single-player. If the server is online, the copy is synced first."""
+
+
+	def __init__(self, server: Server, sync: bool):
+
+		#print("Initializing...")
+
+		# Init
+		super().__init__()
+
+		# Server
+		self.server = server
+		self.server_id = server.server_id
+		self.server_name = server.server_name
+		self.sync_error = None
+		self.syncing = False
+		self.synced = False	# whether it was synchronized just now, in this window
+		self.waiting = False
+		self.exporting = False
+		self.export_error = None
+		self.wait_for_export_id = None
+		self.cancelled = False
+		self.wait_for_sync_id = None
+		self.reset_entrybox_id = None
+		self.size_downloaded = 0
+		self.download_size = 0
+
+		# Title
+		self.title(self.server_name)
+
+		# Icon
+		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
+
+		# Geometry (sized to fit, since a fixed size cuts off the buttons with some fonts and display scales)
+		self.resizable(False, False)
+		self.grid()
+
+		# Priority
+		self.grab_set()
+
+		# Key bindings
+		self.bind("<Return>", lambda event:self.ok())
+		self.bind("<Escape>", lambda event:self.destroy())
+
+		# Last synchronized label
+		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
+		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
+
+		# Progress bar (while synchronizing and exporting, always shown so the window doesn't change size)
+		self.progress_bar = ttk.Progressbar(self, orient='horizontal', mode='determinate', maximum=100)
+		self.progress_bar.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Region frame
+		self.region_frame = tk.LabelFrame(self, text="Region")
+		self.region_frame.grid(row=3, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Region combo box
+		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=30, state="readonly")
+		self.region_frame.combo_box.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+
+		# Region size label
+		self.region_frame.size_label = ttk.Label(self.region_frame, text="")
+		self.region_frame.size_label.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="w")
+		self.region_frame.combo_box.bind("<<ComboboxSelected>>", lambda event:self.update_folder_label())
+
+		# Destination frame
+		self.destination_frame = tk.LabelFrame(self, text="Destination")
+		self.destination_frame.grid(row=4, column=0, columnspan=3, padx=10, pady=10, sticky="we")
+
+		# Folder entry (the full path of the folder the region is exported to, which can't be edited, like the invite link). SimCity 4's own regions folder by default, so the region shows up in single-player
+		self.destination = Path("~/Documents/SimCity 4/Regions").expanduser()
+		self.folder_text = ""
+		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
+		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
+		self.destination_frame.entry.grid(row=0, column=0, columnspan=1, padx=10, pady=10)
+
+		# Browse button
+		self.destination_frame.button = ttk.Button(self.destination_frame, text="Browse...", command=self.choose_destination)
+		self.destination_frame.button.grid(row=0, column=1, columnspan=1, padx=10, pady=10)
+
+		# Ok/Cancel frame
+		self.ok_cancel = tk.Frame(self)
+		self.ok_cancel.grid(row=99, column=0, columnspan=3, sticky="e")
+
+		# Ok button
+		self.ok_cancel.ok_button = ttk.Button(self.ok_cancel, text="Export", command=self.ok, default="active")
+		self.ok_cancel.ok_button.grid(row=0, column=0, columnspan=1, padx=0, pady=5, sticky="w")
+
+		# Close button
+		self.ok_cancel.cancel_button = ttk.Button(self.ok_cancel, text="Close", command=self.destroy)
+		self.ok_cancel.cancel_button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
+
+		# Sync the copy first if the server is online (and the player can get its regions), otherwise export the copy as it is
+		if sync:
+			self.syncing = True
+			self.last_synced_label["text"] = "Synchronizing regions..."
+			self.region_frame.combo_box["state"] = tk.DISABLED
+			self.destination_frame.entry["state"] = tk.DISABLED
+			self.destination_frame.button["state"] = tk.DISABLED
+			self.ok_cancel.ok_button["state"] = tk.DISABLED
+			self.progress_bar["mode"] = "indeterminate"
+			self.progress_bar.start(2)
+			th.Thread(target=self.sync, daemon=True).start()
+			self.wait_for_sync_id = self.after(100, self.wait_for_sync)
+		else:
+			self.load()
+
+		center_window(self)
+
+
+	def sync(self):
+
+		try:
+			sync_offline_regions(self.server, progress=self.report_progress, waiting=self.report_waiting)
+		except Exception as e:
+			self.sync_error = e
+			if self.cancelled:
+				print("Stopped synchronizing the offline regions, since the export window was closed.")
+		self.syncing = False
+
+
+	def report_waiting(self):
+		"""Called by the sync thread when it waits for another update of the copy (eg. an export window that was just closed) to stop. Shown in `wait_for_sync`."""
+
+		self.waiting = True
+
+
+	def report_progress(self, size_downloaded, download_size):
+		"""Called by the sync thread. The window shows it in `wait_for_sync`, since only the main thread can change the window. Stops the sync if the window was closed."""
+
+		if self.cancelled:
+			raise ClientException("Export cancelled.")
+
+		self.size_downloaded = size_downloaded
+		self.download_size = download_size
+
+
+	def wait_for_sync(self):
+
+		if self.cancelled:
+			return
+
+		if self.syncing:
+			if self.waiting and self.download_size == 0:
+				self.last_synced_label["text"] = "Waiting for the previous synchronization to stop..."
+			if self.download_size > 0:
+				percent = math.floor(100 * (self.size_downloaded / self.download_size))
+				if self.progress_bar["mode"] != "determinate":
+					self.progress_bar.stop()
+					self.progress_bar["mode"] = "determinate"
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Synchronizing regions... ({percent}%)"
+			self.wait_for_sync_id = self.after(100, self.wait_for_sync)
+			return
+
+		# Close with an error if it couldn't be synced
+		if self.sync_error is not None:
+			self.destroy()
+			show_error(f"An error occurred while synchronizing the regions.\n\n{self.sync_error}")
+			return
+
+		self.synced = True
+
+		# Left full rather than hidden, so the window doesn't change size
+		self.progress_bar.stop()
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 100
+
+		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
+		self.ok_cancel.ok_button["state"] = tk.NORMAL
+
+		self.load()
+
+
+	def load(self):
+		"""Shows the regions in the copy and when it was last synced."""
+
+		self.info = load_offline_regions_info(self.server_id)
+		self.server_name = self.info.get("server_name", self.server_name)
+
+		# Regions
+		self.regions = []
+		offline_regions_path = get_offline_regions_path(self.server_id) / "Regions"
+		if offline_regions_path.exists():
+			for region in sorted(offline_regions_path.iterdir()):
+				if (region / "region.ini").exists():
+					self.regions.append(region)
+		self.region_sizes = []
+		for region in self.regions:
+			size = directory_size(region)
+			if (region / "_Database").exists():
+				size -= directory_size(region / "_Database")	# not exported
+			self.region_sizes.append(size)
+		self.region_frame.combo_box["values"] = [region.name for region in self.regions]
+		if len(self.regions) > 0:
+			self.region_frame.combo_box.current(0)
+		else:
+			self.ok_cancel.ok_button["state"] = tk.DISABLED
+
+		# Last synchronized (as the server details show times)
+		last_synced = self.info.get("last_synced", None)
+		if last_synced is None:
+			self.last_synced = format_time_ago(None)
+		else:
+			self.last_synced = format_time_ago(datetime.strptime(last_synced, "%Y-%m-%d %H:%M:%S"))
+		if self.synced:
+			self.last_synced_label["text"] = "Regions are synchronized with the server."
+		else:
+			self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
+
+		self.update_folder_label()
+
+
+	def get_folder(self) -> Optional[Path]:
+		"""Returns the folder the selected region is exported to: "<server name> - <region> - <last synced>", so each export of a newer copy gets its own folder."""
+
+		index = self.region_frame.combo_box.current()
+		if index < 0:
+			return None
+		region = self.regions[index]
+
+		name = f"{self.server_name} - {region.name}"
+		last_synced = self.info.get("last_synced", None)
+		if last_synced is not None:
+			name = f"{name} - {datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S').strftime('%Y%m%d%H%M%S')}"
+
+		# Characters Windows doesn't allow in folder names
+		name = sanitize_directory_name(name)
+		for character in '<>"|?*':
+			name = name.replace(character, "")
+		name = " ".join(name.split())	# the spaces around a removed character (eg. "SC4MP OFFICIAL | CLASSIC II")
+		name = name.strip(". ")
+
+		return self.destination / name
+
+
+	def update_folder_label(self):
+
+		folder = self.get_folder()
+		if folder is None:
+			self.folder_text = ""
+			self.region_frame.size_label["text"] = ""
+		else:
+			self.folder_text = str(folder)
+			self.region_frame.size_label["text"] = f"Size: {format_filesize(self.region_sizes[self.region_frame.combo_box.current()])}"
+		self.destination_frame.entry.delete(0, "end")
+		self.destination_frame.entry.insert(0, self.folder_text)
+
+
+	def reset_entrybox(self, entrybox: ttk.Entry):
+		"""Puts the folder back if it was edited (as `ServerDetailsUI.reset_entrybox` does for the invite link)."""
+
+		try:
+
+			if entrybox.get() != self.folder_text:
+				entrybox.delete(0, "end")
+				entrybox.insert(0, self.folder_text)
+
+			self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(entrybox))
+
+		except Exception:
+
+			pass	# the window was closed
+
+
+	def destroy(self):
+
+		self.cancelled = True	# stops the sync or the export (see `report_progress` and `report_export_progress`)
+
+		# So they don't run once the window is gone
+		for after_id in (self.wait_for_sync_id, self.wait_for_export_id, self.reset_entrybox_id):
+			if after_id is not None:
+				self.after_cancel(after_id)
+
+		return super().destroy()
+
+
+	def choose_destination(self):
+
+		path = filedialog.askdirectory(parent=self, initialdir=self.destination)
+		if len(path) > 0:
+			self.destination = Path(path)
+			self.update_folder_label()
+
+
+	def ok(self):
+
+		if self.syncing or self.exporting:
+			return
+
+		folder = self.get_folder()
+		if folder is None:
+			return
+		region = self.regions[self.region_frame.combo_box.current()]
+
+		# Don't overwrite a region without asking
+		if folder.exists():
+			if not messagebox.askyesno(title=SC4MP_TITLE, message=f'"{folder}" already exists.\n\nDo you want to replace it?', icon="warning", parent=self):
+				return
+
+		# Copy in a thread, since large regions take a while, showing the progress like the sync
+		self.export_region = region
+		self.export_folder = folder
+		self.exporting = True
+		self.size_copied = 0
+		self.copy_size = 0
+		self.region_frame.combo_box["state"] = tk.DISABLED
+		self.destination_frame.entry["state"] = tk.DISABLED
+		self.destination_frame.button["state"] = tk.DISABLED
+		self.ok_cancel.ok_button["state"] = tk.DISABLED
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 0
+		self.last_synced_label["text"] = "Exporting region... (0%)"
+		th.Thread(target=self.run_export, daemon=True).start()
+		self.wait_for_export_id = self.after(100, self.wait_for_export)
+
+
+	def run_export(self):
+
+		try:
+			self.export(self.export_region, self.export_folder, progress=self.report_export_progress)
+		except Exception as e:
+			self.export_error = e
+			if self.cancelled:
+				print("Stopped exporting the region, since the export window was closed.")
+		self.exporting = False
+
+
+	def report_export_progress(self, size_copied, copy_size):
+		"""Called by the export thread. Shown in `wait_for_export`. Stops the export if the window was closed."""
+
+		if self.cancelled:
+			raise ClientException("Export cancelled.")
+
+		self.size_copied = size_copied
+		self.copy_size = copy_size
+
+
+	def wait_for_export(self):
+
+		if self.cancelled:
+			return
+
+		if self.exporting:
+			if self.copy_size > 0:
+				percent = math.floor(100 * (self.size_copied / self.copy_size))
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Exporting region... ({percent}%)"
+			self.wait_for_export_id = self.after(100, self.wait_for_export)
+			return
+
+		if self.export_error is not None:
+			self.destroy()
+			show_error(f"An error occurred while exporting the region.\n\n{self.export_error}")
+			return
+
+		# Say it's done and stay open, so another region can be exported
+		self.progress_bar["value"] = 100
+		self.last_synced_label["text"] = tk_safe(f'Exported "{self.export_region.name}".')
+		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
+		self.ok_cancel.ok_button["state"] = tk.NORMAL
+
+
+	def export(self, region: Path, folder: Path, progress=None) -> None:
+		"""Copies a region from the copy into `folder`, replacing it if it exists. `progress` is called with the bytes copied so far and in all. If it fails, what was copied is deleted, so there's no half-exported region."""
+
+		if folder.exists():
+			shutil.rmtree(folder)
+
+		folder.parent.mkdir(parents=True, exist_ok=True)
+
+		# The launcher's own files aren't needed
+		paths = []
+		for path in sorted(region.rglob("*")):
+			if path.is_file() and "_Database" not in path.relative_to(region).parts and path.suffix != ".tmp":
+				paths.append(path)
+		copy_size = sum(path.stat().st_size for path in paths)
+
+		try:
+
+			# Copy (never link) the files, since SC4 writes to them
+			size_copied = 0
+			for path in paths:
+				destination = folder / path.relative_to(region)
+				destination.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(path, destination)
+				size_copied += path.stat().st_size
+				if progress is not None:
+					progress(size_copied, copy_size)
+
+			# Name the region after its folder, so it can be told apart from other regions with the same name in SC4
+			config_path = folder / "region.ini"
+			config = configparser.RawConfigParser()
+			config.optionxform = str	# keep the keys as they were
+			config.read(config_path)
+			config.set("Regional Settings", "Name", folder.name)
+			with open(config_path, 'wt') as config_file:
+				config.write(config_file)
+
+		except Exception:
+			shutil.rmtree(folder, ignore_errors=True)
+			raise
+
+		print(f'- exported "{region.name}" to "{folder}"')
 
 
 class ServerLoaderUI(tk.Toplevel):

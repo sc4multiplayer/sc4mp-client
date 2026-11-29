@@ -713,6 +713,14 @@ def load_database():
 	sc4mp_servers_database = DatabaseManager(Path(SC4MP_LAUNCHPATH) / "_Database" / "servers.json")
 	sc4mp_servers_database.start()
 
+	# The size and modification time of each file in the cache when it was verified, by name (see `is_cached`)
+	global sc4mp_cache_index
+	try:
+		sc4mp_cache_index = load_json(Path(SC4MP_LAUNCHPATH) / "_Cache" / "index.json")
+	except Exception as e:
+		show_error(f"Failed to load the cache index, so the cached files will be verified again.\n\n{e}", no_ui=True)
+		sc4mp_cache_index = {}
+
 
 def get_sc4_path() -> Optional[Path]:
 	"""Returns the path to the SimCity 4 executable if found."""
@@ -1072,6 +1080,50 @@ def directory_size(directory: Path) -> int:
 				size += directory_size(item.path)
 
 	return size
+
+
+def is_cached(path: Path, filesize: int) -> bool:
+	"""Returns `True` if a file in the cache is intact, so it can be used instead of downloading it again.
+
+	Cached files are named after their md5. A file with the size and modification time it had when it was verified is trusted. Other files (eg. cached by an older launcher, or changed since) are checked against their md5 once, so a corrupted file is downloaded again instead of being used.
+	"""
+
+	try:
+		stat = path.stat()
+	except FileNotFoundError:
+		return False
+
+	if stat.st_size != filesize:
+		return False
+
+	if sc4mp_cache_index.get(path.name) == [stat.st_size, stat.st_mtime_ns]:
+		return True
+
+	if md5(path) == path.name:
+		print(f'- verified "{path.name}"')
+		add_to_cache_index(path)
+		return True
+
+	print(f'[WARNING] The cached file "{path.name}" is corrupted, so it will be downloaded again.')
+	return False
+
+
+def add_to_cache_index(path: Path) -> None:
+	"""Records the size and modification time of a cached file that was just verified (see `is_cached`)."""
+
+	stat = path.stat()
+	sc4mp_cache_index[path.name] = [stat.st_size, stat.st_mtime_ns]
+
+
+def save_cache_index() -> None:
+	"""Saves the cache index, without the files that were deleted from the cache since (eg. evicted)."""
+
+	cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+	index = {}
+	for name, stamp in sc4mp_cache_index.copy().items():
+		if (cache_directory / name).exists():
+			index[name] = stamp
+	update_json(cache_directory / "index.json", index)
 
 
 def load_json(filename):
@@ -3053,8 +3105,8 @@ class ServerLoader(th.Thread):
 					# Get path of cached file
 					t = Path(SC4MP_LAUNCHPATH) / "_Cache" / checksum
 
-					# Use the cached file if it exists and has the same size, otherwise append the entry to the new file table
-					if t.exists() and t.stat().st_size == filesize:
+					# Use the cached file if it's intact, otherwise append the entry to the new file table
+					if is_cached(t, filesize):
 
 						# Report
 						print(f'- using cached "{checksum}"')
@@ -3186,8 +3238,11 @@ class ServerLoader(th.Thread):
 									except ZeroDivisionError as e:
 										show_error(e, no_ui=True) # Lazy solution
 						t.with_name(t.name + ".tmp").replace(t)	# only cache the file once its checksum has been verified
+						add_to_cache_index(t)
 
 				self.report_progress(f"Synchronizing {target}... (100%)", 100, 100)
+
+				save_cache_index()
 
 				break
 
@@ -3962,7 +4017,7 @@ class GameMonitor(th.Thread):
 			uncached = []
 			for _, _, entry in downloads:
 				cache_path = cache_directory / sanitize_directory_name(entry[0])
-				if not (cache_path.exists() and cache_path.stat().st_size == entry[1]) and entry not in uncached:
+				if not is_cached(cache_path, entry[1]) and entry not in uncached:
 					uncached.append(entry)
 			if uncached:
 				size = sum(entry[1] for entry in uncached)
@@ -3985,6 +4040,8 @@ class GameMonitor(th.Thread):
 							temp_path.unlink(missing_ok=True)
 							raise
 						os.replace(temp_path, cache_path)
+						add_to_cache_index(cache_path)
+				save_cache_index()
 
 		except (NetworkException, socket.error) as e:
 
@@ -5279,8 +5336,8 @@ class RegionsRefresher(th.Thread):
 					# Get path of cached file
 					t = Path(SC4MP_LAUNCHPATH) / "_Cache" / checksum
 
-					# Use the cached file if it exists and has the same size, otherwise append the entry to the new file table
-					if t.exists() and t.stat().st_size == filesize:
+					# Use the cached file if it's intact, otherwise append the entry to the new file table
+					if is_cached(t, filesize):
 
 						# Report
 						print(f'- using cached "{checksum}"')
@@ -5382,8 +5439,11 @@ class RegionsRefresher(th.Thread):
 								if percent > old_percent:
 									self.report_progress(f"Refreshing regions... ({percent}%)", percent, 100)
 						t.with_name(t.name + ".tmp").replace(t)	# only cache the file once its checksum has been verified
+						add_to_cache_index(t)
 
 				self.report_progress("Refreshing regions... (100%)", 100, 100)
+
+				save_cache_index()
 
 				# Report
 				self.report("", "Refreshing regions...")

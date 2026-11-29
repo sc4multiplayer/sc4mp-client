@@ -1370,6 +1370,7 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 	files = info.get("files", {})
 	regions = info.get("regions", {})
 	failed = False
+	stopped = False	# by `progress` (an export window closed), so what was copied is kept for the next try
 
 	try:
 
@@ -1442,7 +1443,11 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 
 			size_updated += filesize
 			if progress is not None:
-				progress(size_updated)
+				try:
+					progress(size_updated)
+				except Exception:
+					stopped = True
+					raise
 
 		# Delete files the server doesn't have anymore, and empty folders. Keep the regions the server removed, so they can still be exported, and note when they were removed
 		if complete:
@@ -1470,9 +1475,9 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 
 	finally:
 
-		# Keep the note up to date with the files that were saved, even if some failed. If the first copy failed, delete what was copied, since it can't be exported anyway
+		# Keep the note up to date with the files that were saved, even if some failed. If the first copy failed, delete what was copied, since it can't be exported anyway (unless it was stopped, so the next try goes on from there)
 		try:
-			if failed and "last_synced" not in info:
+			if failed and "last_synced" not in info and not stopped:
 				shutil.rmtree(offline_path, ignore_errors=True)
 			elif offline_regions_path.exists():
 				info["server_id"] = server.server_id
@@ -1492,11 +1497,18 @@ def update_offline_regions(server: Server, file_table: list, complete=False, for
 	return not failed
 
 
-def sync_offline_regions(server: Server, progress=None) -> None:
-	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't. `progress` is called with the bytes of the files that changed downloaded or copied so far, and in all."""
+def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
+	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't. `progress` is called with the bytes of the files that changed downloaded or copied so far, and in all. `waiting` is called if it has to wait for another update of the copy to finish first."""
 
 	# One at a time, also with the game monitor's updates
-	with get_offline_regions_lock(server.server_id):
+	lock = get_offline_regions_lock(server.server_id)
+	if lock.acquire(blocking=False):
+		lock.release()
+	else:
+		print("Waiting for the offline regions to finish updating...")
+		if waiting is not None:
+			waiting()
+	with lock:
 
 		print("Synchronizing the offline regions...")
 
@@ -7323,7 +7335,11 @@ class ServerListUI(tk.Frame):
 		server = self.worker.servers[server_id]
 		if not can_export_regions(server):
 			return
-		RegionsExportUI(server, can_sync_offline_regions(server))
+		sync = can_sync_offline_regions(server)
+		if not sync and "last_synced" not in load_offline_regions_info(server_id):
+			show_error("The regions of this server were never completely synchronized, so they can't be exported.")
+			return
+		RegionsExportUI(server, sync)
 
 
 	def connect(self):
@@ -7400,6 +7416,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.sync_error = None
 		self.syncing = False
 		self.synced = False	# whether it was synchronized just now, in this window
+		self.waiting = False
 		self.cancelled = False
 		self.wait_for_sync_id = None
 		self.reset_entrybox_id = None
@@ -7493,10 +7510,18 @@ class RegionsExportUI(tk.Toplevel):
 	def sync(self):
 
 		try:
-			sync_offline_regions(self.server, progress=self.report_progress)
+			sync_offline_regions(self.server, progress=self.report_progress, waiting=self.report_waiting)
 		except Exception as e:
 			self.sync_error = e
+			if self.cancelled:
+				print("Stopped synchronizing the offline regions, since the export window was closed.")
 		self.syncing = False
+
+
+	def report_waiting(self):
+		"""Called by the sync thread when it waits for another update of the copy (eg. an export window that was just closed) to stop. Shown in `wait_for_sync`."""
+
+		self.waiting = True
 
 
 	def report_progress(self, size_downloaded, download_size):
@@ -7515,6 +7540,8 @@ class RegionsExportUI(tk.Toplevel):
 			return
 
 		if self.syncing:
+			if self.waiting and self.download_size == 0:
+				self.last_synced_label["text"] = "Waiting for the previous synchronization to stop..."
 			if self.download_size > 0:
 				percent = math.floor(100 * (self.size_downloaded / self.download_size))
 				if self.progress_bar["mode"] != "determinate":

@@ -7395,6 +7395,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.server_name = server.server_name
 		self.sync_error = None
 		self.syncing = False
+		self.synced = False	# whether it was synchronized just now, in this window
 		self.cancelled = False
 		self.wait_for_sync_id = None
 		self.reset_entrybox_id = None
@@ -7520,6 +7521,8 @@ class RegionsExportUI(tk.Toplevel):
 			show_error(f"An error occurred while synchronizing the regions.\n\n{self.sync_error}")
 			return
 
+		self.synced = True
+
 		# Left full rather than hidden, so the window doesn't change size
 		self.progress_bar.stop()
 		self.progress_bar["mode"] = "determinate"
@@ -7556,7 +7559,10 @@ class RegionsExportUI(tk.Toplevel):
 			self.last_synced = format_time_ago(None)
 		else:
 			self.last_synced = format_time_ago(datetime.strptime(last_synced, "%Y-%m-%d %H:%M:%S"))
-		self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
+		if self.synced:
+			self.last_synced_label["text"] = "Up to date"
+		else:
+			self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
 
 		self.update_folder_label()
 
@@ -7643,7 +7649,10 @@ class RegionsExportUI(tk.Toplevel):
 			if not self.export(region, folder):
 				return
 			self.destroy()
-			messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(f'Exported "{region.name}" to "{folder}".\n\nLast synchronized: {self.last_synced}'))
+			message = f'Exported "{region.name}" to "{folder}".'
+			if not self.synced:
+				message = f"{message}\n\nLast synchronized: {self.last_synced}"
+			messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(message))
 		except Exception as e:
 			show_error(f"An error occurred while exporting the region.\n\n{e}")
 

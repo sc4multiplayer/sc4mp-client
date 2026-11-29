@@ -3736,6 +3736,9 @@ class GameMonitor(th.Thread):
 		self.resync = False
 		self.download_retry_time = None
 
+		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
+		self.loaded_city_path = None
+
 		# Ping
 		self.ping = None
 		self.last_ping_time = None
@@ -3829,6 +3832,8 @@ class GameMonitor(th.Thread):
 						self.push_cities()
 
 					self.download_cities()
+
+					self.show_loaded_neighbor_changes()
 
 					self.update_chat()
 
@@ -4311,9 +4316,12 @@ class GameMonitor(th.Thread):
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
+				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
+				if deal_changes:
+					self.show_deal_changes(coords, cache_path, *deal_changes)
 			except PermissionError as e:
 				# eg. SC4 has the savegame open, so try again later
 				print(f"[WARNING] Unable to replace the savegame yet, trying again later. {e}")
@@ -4834,8 +4842,8 @@ class GameMonitor(th.Thread):
 		return connections
 
 
-	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]]) -> None:
-		"""Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the open city's end of them."""
+	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]], loaded: bool = False) -> None:
+		"""Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the open city's end of them. With `loaded`, the city was loaded with them (from the neighbour's savegame at `cache_path`), so they're already built."""
 
 		city_name = ""
 		mayor_name = ""
@@ -4861,7 +4869,7 @@ class GameMonitor(th.Thread):
 				advisor_connections.setdefault(advisor, []).append(connection)
 			for advisor, advised in advisor_connections.items():
 				_, cell_x, cell_z = advised[0]
-				self.bridge.neighbor_connections(coords, title, text, advisor, mayor_name, city_name, self.describe_connections(advised), cell_x, cell_z)
+				self.bridge.neighbor_connections(coords, title, text, advisor, mayor_name, city_name, self.describe_connections(advised), cell_x, cell_z, loaded)
 				text = ""	# the notice and chat line come with the first message
 
 		elif isinstance(self.ui, GameMonitorUI):
@@ -4887,6 +4895,165 @@ class GameMonitor(th.Thread):
 		if len(parts) > 1:
 			described = ", ".join(parts[:-1]) + " and " + parts[-1]
 		return described
+
+
+	# Neighbour deal types, from a city's side, as SC4's advice scripts name them (`neighbor_deal_types`), and how the advisor describes
+	# them: from the neighbour's side when it makes one ("sell us power"), from the city's side when it's cancelled ("buy power from them")
+	DEAL_TYPES = {
+		0x4773FFE0: ("sell us power", "buy power from them"),	# buy power
+		0x4773FFE1: ("buy power from us", "sell them power"),	# sell power
+		0x4773FFE2: ("sell us water", "buy water from them"),	# buy water
+		0x4773FFE3: ("buy water from us", "sell them water"),	# sell water
+		0x4773FFE4: ("take our garbage", "send them our garbage"),	# export garbage
+		0x4773FFE5: ("send us their garbage", "take their garbage"),	# import garbage
+	}
+
+	# The same deal from the other city's side
+	DEAL_OPPOSITES = {0x4773FFE0: 0x4773FFE1, 0x4773FFE1: 0x4773FFE0, 0x4773FFE2: 0x4773FFE3, 0x4773FFE3: 0x4773FFE2, 0x4773FFE4: 0x4773FFE5, 0x4773FFE5: 0x4773FFE4}
+
+	# A deal's flags when it's cancelled or expired, which the game removes at the end of the month
+	DEAL_ENDED_FLAGS = 0x4 | 0x40
+
+
+	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple) -> set[int]:
+		"""The types of the deals between the cities at `city_coords` and `neighbor_coords` in a savegame's region view, from the first city's side."""
+
+		deals = set()
+		for deals_list in region_view["neighborDeals"] or []:
+			for deal in deals_list:
+				deal_type, other_x, other_z = struct.unpack_from("<Lii", deal, 2)
+				flags, city_x, city_z = struct.unpack_from("<Lii", deal, 30)
+				if deal_type not in self.DEAL_TYPES or flags & self.DEAL_ENDED_FLAGS:
+					continue
+				if (city_x, city_z) == tuple(city_coords) and (other_x, other_z) == tuple(neighbor_coords):
+					deals.add(deal_type)
+				elif (city_x, city_z) == tuple(neighbor_coords) and (other_x, other_z) == tuple(city_coords):
+					deals.add(self.DEAL_OPPOSITES[deal_type])
+		return deals
+
+
+	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path):
+		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city's own savegame has (eg. ones its mayor made) aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return None
+
+		try:
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			city_coords = (open_city["tileXLocation"], open_city["tileYLocation"])
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborDeals"] is None or open_city["neighborDeals"] is None:
+				return None
+			old_deals = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				if (city["tileXLocation"], city["tileYLocation"]) == tuple(coords) and city["neighborDeals"] is not None:
+					old_deals.update(self.get_deals_with(city, city_coords, coords))
+		except Exception as e:
+			show_error(f"Unable to read the deals of a downloaded city.\n\n{e}", no_ui=True)
+			return None
+
+		new_deals = self.get_deals_with(new_region_view, city_coords, coords)
+		own_deals = self.get_deals_with(open_city, city_coords, coords)
+		added = sorted(new_deals - old_deals - own_deals)
+		removed = sorted((old_deals - new_deals) & own_deals)
+		if not added and not removed:
+			return None
+		return added, removed, city_coords
+
+
+	def show_deal_changes(self, coords: tuple, neighbor_path: Path, added: list[int], removed: list[int], city_coords: tuple, loaded: bool = False) -> None:
+		"""Tells the player about deals the neighbour (whose savegame is at `neighbor_path`) made with the open city or cancelled, and the SC4MP DLL, which adds or cancels them. With `loaded`, the city was loaded with them, so the game already has them."""
+
+		city_name = ""
+		mayor_name = ""
+		try:
+			with SC4Savegame(neighbor_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		added_text = " and ".join(self.DEAL_TYPES[deal_type][0] for deal_type in added)
+		removed_text = " and ".join(self.DEAL_TYPES[deal_type][1] for deal_type in removed)
+
+		# Shown in game by the utilities advisor (or a notice like the game's own, with an older DLL), and in chat
+		title = "Neighbor Deal"
+		lines = []
+		if added:
+			lines.append(f"Mayor {mayor_name} of {city_name} has agreed to {added_text}.")
+		if removed:
+			lines.append(f"Mayor {mayor_name} of {city_name} has called off your deal to {removed_text}.")
+		text = " ".join(lines)
+		print(f"- {text}")
+
+		if self.bridge.connected():
+			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, loaded)
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
+	def show_loaded_neighbor_changes(self) -> None:
+		"""When the game has loaded a city, tells the player about the connections and deals its neighbours made with it since it was last saved, which SC4 built or added when it loaded the city."""
+
+		path = self.loaded_city_path
+		self.loaded_city_path = None
+		if not path or not self.bridge.connected():
+			return
+
+		try:
+
+			region_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name
+			with SC4Savegame(region_path / PureWindowsPath(path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			city_coords = (open_city["tileXLocation"], open_city["tileYLocation"])
+			open_x = city_coords[0] * 64
+			open_z = city_coords[1] * 64
+			open_size = open_city["citySizeX"] * 64
+
+			# The connections neighbours made to the city, which wait for it in its savegame until SC4 builds them when it loads it: the last change at each cell, if it's an addition
+			changes = {}
+			for pending in open_city["pendingConnections"] or []:
+				connection_type, x, z, added = struct.unpack("<LllB", pending)
+				changes[(connection_type, x, z)] = added
+			pending_connections = [connection for connection, added in changes.items() if added and connection[0] in self.CONNECTION_NAMES]
+
+			for city_path in region_path.glob('*.sc4'):
+				if city_path.name.lower() == PureWindowsPath(path).name.lower():
+					continue
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					neighbor = savegame.get_SC4ReadRegionalCity()
+				neighbor_coords = (neighbor["tileXLocation"], neighbor["tileYLocation"])
+				neighbor_x = neighbor_coords[0] * 64
+				neighbor_z = neighbor_coords[1] * 64
+				neighbor_size = neighbor["citySizeX"] * 64
+
+				# Its connections among them (the cell just outside the city is in the neighbour), at the city's cell they come in at
+				connections = []
+				for connection_type, x, z in pending_connections:
+					cell_x = open_x + x
+					cell_z = open_z + z
+					if neighbor_x <= cell_x < neighbor_x + neighbor_size and neighbor_z <= cell_z < neighbor_z + neighbor_size:
+						connections.append((connection_type, min(max(x, 0), open_size - 1), min(max(z, 0), open_size - 1)))
+				if connections:
+					self.show_new_connections(neighbor_coords, city_path, connections, loaded=True)
+
+				# Its deals with the city that the city's savegame doesn't have yet, and those it has that the neighbour cancelled
+				if neighbor["neighborDeals"] is not None and open_city["neighborDeals"] is not None:
+					neighbor_deals = self.get_deals_with(neighbor, city_coords, neighbor_coords)
+					own_deals = self.get_deals_with(open_city, city_coords, neighbor_coords)
+					added = sorted(neighbor_deals - own_deals)
+					removed = sorted(own_deals - neighbor_deals)
+					if added or removed:
+						self.show_deal_changes(neighbor_coords, city_path, added, removed, city_coords, loaded=True)
+
+		except Exception as e:
+			show_error(f"Unable to read the connections and deals of the loaded city's neighbours.\n\n{e}", no_ui=True)
 
 
 	def get_city_key(self, city_path: Path):
@@ -5420,6 +5587,7 @@ class GameBridge(th.Thread):
 			self.open_city_path = text('path') or None
 			self.game_monitor.show_city(name)
 			self.game_monitor.set_loaded_hashcode(text('path'))
+			self.game_monitor.loaded_city_path = text('path') or None	# the game monitor tells the player what the neighbours did since the city was saved
 			self.guard(text('path'), name)
 
 		elif message_type == 'city_established':
@@ -5567,12 +5735,20 @@ class GameBridge(th.Thread):
 		self.send({'type': 'takeover', 'path': path, 'mayor': mayor_name})
 
 
-	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int) -> None:
-		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them. Then the `advisor` ("transportation", "power" or "water") tells the player that `mayor` of `city` built `networks` (eg. "a road"), with a link to the open city's cell `cell_x`, `cell_z`, where one of them comes in. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. It's sent once per advisor, with `text` only the first time."""
+	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int, loaded: bool = False) -> None:
+		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them. Then the `advisor` ("transportation", "power" or "water") tells the player that `mayor` of `city` built `networks` (eg. "a road"), with a link to the open city's cell `cell_x`, `cell_z`, where one of them comes in. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. It's sent once per advisor, with `text` only the first time. With `loaded`, the city was loaded with them, so they're already built and only the advisor speaks."""
 
 		if not self.open_city_path:
 			return
-		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z})
+		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z, 'loaded': loaded})
+
+
+	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, loaded: bool = False) -> None:
+		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new (`added`) or cancelled (`removed`) deals with it, as types from the open city's side, so the SC4MP DLL adds or cancels them, then the utilities advisor tells the player that `mayor` of `city` agreed to `added_text` or called off the deals to `removed_text`. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. With `loaded`, the city at `city_coords` was loaded with them, so the game already has them and only the advisor speaks."""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'loaded': loaded})
 
 
 	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:

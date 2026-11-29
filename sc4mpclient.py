@@ -7597,6 +7597,7 @@ class RegionsExportUI(tk.Toplevel):
 		name = sanitize_directory_name(name)
 		for character in '<>"|?*':
 			name = name.replace(character, "")
+		name = " ".join(name.split())	# the spaces around a removed character (eg. "SC4MP OFFICIAL | CLASSIC II")
 		name = name.strip(". ")
 
 		return self.destination / name

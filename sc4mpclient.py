@@ -7433,7 +7433,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.region_frame.grid(row=3, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
 
 		# Region combo box
-		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=47, state="readonly")
+		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=30, state="readonly")
 		self.region_frame.combo_box.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
 		self.region_frame.combo_box.bind("<<ComboboxSelected>>", lambda event:self.update_folder_label())
 
@@ -7469,6 +7469,8 @@ class RegionsExportUI(tk.Toplevel):
 			self.syncing = True
 			self.last_synced_label["text"] = "Synchronizing regions..."
 			self.region_frame.combo_box["state"] = tk.DISABLED
+			self.destination_frame.entry["state"] = tk.DISABLED
+			self.destination_frame.button["state"] = tk.DISABLED
 			self.ok_cancel.ok_button["state"] = tk.DISABLED
 			self.progress_bar.grid()
 			self.progress_bar.start(2)
@@ -7529,6 +7531,8 @@ class RegionsExportUI(tk.Toplevel):
 		self.progress_bar["value"] = 100
 
 		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
 		self.ok_cancel.ok_button["state"] = tk.NORMAL
 
 		self.load()

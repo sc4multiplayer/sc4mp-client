@@ -4310,7 +4310,10 @@ class GameMonitor(th.Thread):
 					with SC4Savegame(cache_path, error_callback=None) as savegame:
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
+				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
+				if connections:
+					self.show_new_connections(coords, cache_path, connections)
 			except PermissionError as e:
 				# eg. SC4 has the savegame open, so try again later
 				print(f"[WARNING] Unable to replace the savegame yet, trying again later. {e}")
@@ -4762,6 +4765,97 @@ class GameMonitor(th.Thread):
 		return cities
 
 
+	# The connection types that are networks SC4 builds at the border, as the server's sync reads them (not ferries)
+	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "street", 11: "monorail", 12: "ground highway"}
+
+
+	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
+		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go into the city open in game, as `(type, x, z)`. Empty if no city in that region is open, or if anything can't be read."""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return []
+
+		try:
+
+			# The open city's tile and size, in cells
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			open_x = open_city["tileXLocation"] * 64
+			open_z = open_city["tileYLocation"] * 64
+			open_size = open_city["citySizeX"] * 64
+
+			# The downloaded city's connections, and those of its local copy (found by its tile, since the local file name may differ)
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborConnections"] is None:
+				return []
+			old_connections = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+					if (city["tileXLocation"], city["tileYLocation"]) != tuple(coords):
+						continue
+				if city["neighborConnections"] is not None:
+					old_connections.update(city["neighborConnections"])
+
+		except Exception as e:
+			show_error(f"Unable to read the connections of a downloaded city.\n\n{e}", no_ui=True)
+			return []
+
+		# The cell just outside the downloaded city's edge, which is inside the open city if the connection goes to it
+		tile_x, tile_z = new_region_view["tileXLocation"], new_region_view["tileYLocation"]
+		connections = []
+		for connection in new_region_view["neighborConnections"]:
+			connection_type, x, z = connection
+			if connection in old_connections or connection_type not in self.CONNECTION_NAMES:
+				continue
+			cell_x = tile_x * 64 + x
+			cell_z = tile_z * 64 + z
+			if open_x <= cell_x < open_x + open_size and open_z <= cell_z < open_z + open_size:
+				connections.append(connection)
+		return connections
+
+
+	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]]) -> None:
+		"""Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the open city's end of them."""
+
+		city_name = ""
+		mayor_name = ""
+		try:
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		# Eg. "a road" or "2 roads and a power line"
+		counts = {}
+		for connection_type, _, _ in connections:
+			name = self.CONNECTION_NAMES[connection_type]
+			counts[name] = counts.get(name, 0) + 1
+		parts = []
+		for name, count in counts.items():
+			if count == 1:
+				parts.append(f"a {name}")
+			else:
+				parts.append(f"{count} {name}s")
+		described = parts[-1]
+		if len(parts) > 1:
+			described = ", ".join(parts[:-1]) + " and " + parts[-1]
+
+		# Shown in game like the game's own notices, and in chat
+		title = "Neighbor Connection"
+		text = f"Mayor {mayor_name} of {city_name} has connected {described} to your city."
+		print(f"- {text}")
+
+		if self.bridge.connected():
+			self.bridge.neighbor_connections(coords, title, text)
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
 	def get_city_key(self, city_path: Path):
 		"""The region (in lower case) and tile of the city in a savegame, or `None` if it can't be read. It keys `loaded_hashcodes` instead of the file name, since SC4 renames a city's savegame when it first saves it."""
 
@@ -5189,6 +5283,7 @@ class GameBridge(th.Thread):
 
 		# The city open in game, or `None` in the region view
 		self.city = None
+		self.open_city_path = None	# the savegame of the city open in game, as the SC4MP DLL reported it
 
 		# The last lines for the game, including the ones from before it connected, to send again when it connects
 		self.recent = deque(maxlen=self.RECENT_LINES)
@@ -5282,12 +5377,14 @@ class GameBridge(th.Thread):
 		elif message_type == 'region_loaded':
 			print(f'- the game loaded the region "{name}"')
 			self.city = None
+			self.open_city_path = None
 			self.game_monitor.show_city(None)
 			self.push_claims()
 
 		elif message_type == 'city_loaded':
 			print(f'- the game loaded the city "{name}"')
 			self.city = name
+			self.open_city_path = text('path') or None
 			self.game_monitor.show_city(name)
 			self.game_monitor.set_loaded_hashcode(text('path'))
 			self.guard(text('path'), name)
@@ -5300,6 +5397,7 @@ class GameBridge(th.Thread):
 		elif message_type == 'city_exited':
 			print(f'- the game is exiting the city "{name}"')
 			self.city = None
+			self.open_city_path = None
 			self.game_monitor.show_city(None)
 
 		elif message_type == 'pre_save':
@@ -5432,6 +5530,14 @@ class GameBridge(th.Thread):
 
 		print(f'- taking over "{name}" from {old_mayor_name}, setting its mayor name to {mayor_name}')
 		self.send({'type': 'takeover', 'path': path, 'mayor': mayor_name})
+
+
+	def neighbor_connections(self, coords: tuple, title: str, text: str) -> None:
+		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them, then shows a notice (`title` and `text`), and `text` in chat."""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text})
 
 
 	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:

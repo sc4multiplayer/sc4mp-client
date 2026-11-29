@@ -3197,15 +3197,15 @@ class ServerLoader(th.Thread):
 
 			except (NetworkException, socket.error, socket.timeout) as e:
 
-				#tries += 1
+				tries += 1
 
-				#if tries < 5:
+				if tries < 5:
 
-				self.connection_failed_retrying(e)
+					self.connection_failed_retrying(e)
 
-				#else:
+				else:
 
-					#raise ClientException("Maximum connection attemps exceeded. Check your internet connection and firewall settings, then try again.\n\n" + str(e))
+					raise ClientException("Maximum connection attemps exceeded. Check your internet connection and firewall settings, then try again.\n\n" + str(e))
 
 
 	def prep_plugins(self):

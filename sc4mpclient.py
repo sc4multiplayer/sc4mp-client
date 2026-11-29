@@ -4323,11 +4323,15 @@ class GameMonitor(th.Thread):
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
+				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
+				self.set_synced_hashcode(regions_path / region, coords, cache_path)
 				self.bridge.neighbor_saved(region, coords)
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
+				if removed_connections:
+					self.show_removed_connections(coords, cache_path, removed_connections)
 				if deal_changes:
 					self.show_deal_changes(coords, cache_path, *deal_changes)
 			except PermissionError as e:
@@ -4643,6 +4647,24 @@ class GameMonitor(th.Thread):
 			self.loaded_hashcodes[key] = self.get_city_hashcode(city_path)
 
 
+	def set_synced_hashcode(self, region_path: Path, coords: tuple, cache_path: Path) -> None:
+		"""If the downloaded savegame (at `cache_path`) is of the city open in game, which the server changed when a neighbour saved, its next push starts from it: the SC4MP DLL makes the same changes in game (the neighbour's connections and deals), so the server syncs what the mayor removes or cancels from then on, and doesn't bring back what they already removed."""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return
+
+		key = (region_path.name.lower(), tuple(coords))
+		if key not in self.loaded_hashcodes:
+			return
+
+		city_path = region_path / PureWindowsPath(open_path).name
+		if self.get_city_key(city_path) != key:
+			return
+
+		self.loaded_hashcodes[key] = cache_path.name	# the md5 of the downloaded savegame
+
+
 	def show_city(self, name: str | None) -> None:
 		"""Shows the city open in game (reported by the SC4MP DLL) in the title of the status window, or just the server name in the region view."""
 
@@ -4848,6 +4870,75 @@ class GameMonitor(th.Thread):
 			if open_x <= cell_x < open_x + open_size and open_z <= cell_z < open_z + open_size:
 				connections.append((connection_type, cell_x - open_x, cell_z - open_z))
 		return connections
+
+
+	def get_removed_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
+		"""The connections into the city open in game that the local copy of a city at `coords` has and its downloaded savegame (at `cache_path`) doesn't, as the open city's own end of them: `(type, x, z)` as in its region view, with the cell just outside its edge. Empty if no city in that region is open, or if anything can't be read."""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return []
+
+		try:
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborConnections"] is None or open_city["neighborConnections"] is None:
+				return []
+			old_connections = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				if (city["tileXLocation"], city["tileYLocation"]) == tuple(coords) and city["neighborConnections"] is not None:
+					old_connections.update(city["neighborConnections"])
+		except Exception as e:
+			show_error(f"Unable to read the connections of a downloaded city.\n\n{e}", no_ui=True)
+			return []
+
+		# The open city's own connections, by the cell just outside its edge (inside the neighbour)
+		open_x = open_city["tileXLocation"] * 64
+		open_z = open_city["tileYLocation"] * 64
+		own_connections = {}
+		for connection_type, x, z in open_city["neighborConnections"]:
+			own_connections[(connection_type, open_x + x, open_z + z)] = (connection_type, x, z)
+
+		# The neighbour's connections that are gone, and the open city's end of each: its connection across the same border, whose cell outside it is next to the neighbour's
+		tile_x, tile_z = new_region_view["tileXLocation"], new_region_view["tileYLocation"]
+		removed = []
+		for connection in old_connections - set(new_region_view["neighborConnections"]):
+			connection_type, x, z = connection
+			if connection_type not in self.CONNECTION_NAMES:
+				continue
+			cell_x = tile_x * 64 + x
+			cell_z = tile_z * 64 + z
+			for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+				own = own_connections.get((connection_type, cell_x + dx, cell_z + dz))
+				if own is not None and own not in removed:
+					removed.append(own)
+		return removed
+
+
+	def show_removed_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]]) -> None:
+		"""Tells the player that the downloaded city removed its end of connections to the open one, and the SC4MP DLL, which removes the open city's end of them."""
+
+		city_name = ""
+		mayor_name = ""
+		try:
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		text = f"Mayor {mayor_name} of {city_name} has removed {self.describe_connections(connections)} to your city."
+		print(f"- {text}")
+
+		if self.bridge.connected():
+			self.bridge.neighbor_connections_removed(coords, text, connections)
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
 
 
 	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]], loaded: bool = False) -> None:
@@ -5772,6 +5863,14 @@ class GameBridge(th.Thread):
 		if not self.open_city_path:
 			return
 		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z, 'loaded': loaded})
+
+
+	def neighbor_connections_removed(self, coords: tuple, text: str, connections: list[tuple[int, int, int]]) -> None:
+		"""Tells the game that the open city's neighbour at `coords` removed its end of `connections` to it, as the open city's own end of them (`(type, x, z)`), so the SC4MP DLL removes them, then shows `text` in chat."""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_connections_removed', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'text': text, 'connections': ";".join(f"{connection_type},{x},{z}" for connection_type, x, z in connections)})
 
 
 	def neighbor_saved(self, region: str, coords: tuple) -> None:

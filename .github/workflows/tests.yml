@@ -1,0 +1,83 @@
+name: Tests
+
+# Run the tests (see tests/harness.py) on every pull request, and after each push to main and feature
+on:
+  pull_request:
+  push:
+    branches: [main, feature]
+
+# A new push to a pull request or branch replaces the run that's still going for it
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# The tests need no secrets and change nothing on GitHub
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    # Both systems finish, so a failure on one still shows whether the other one passes.
+    # Not ubuntu-latest: Ubuntu 24.04 is the newest one that setup-python has Python 3.8 for
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+
+    # The launcher and the server go in folders next to each other, like on a developer's computer
+    defaults:
+      run:
+        working-directory: sc4mp-client
+
+    # With the server's path set, the tests fail instead of being skipped if the server is missing
+    env:
+      SERVER_REPOSITORY: sc4multiplayer/sc4mp-server
+      SC4MP_SERVER_PATH: ${{ github.workspace }}/sc4mp-server
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sc4mp-client
+
+      # The tests run the launcher against a real server: the server's branch with the same name as the one this pull request
+      # or push is for (main or feature), or main if the server has no such branch (eg. a pull request into another one's branch)
+      - name: Pick the server's branch
+        id: server
+        shell: bash
+        env:
+          BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: |
+          if ! git ls-remote --exit-code --heads "https://github.com/$SERVER_REPOSITORY" "refs/heads/$BRANCH" > /dev/null; then
+            BRANCH=main
+          fi
+          echo "Testing with the server's $BRANCH branch."
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SERVER_REPOSITORY }}
+          ref: ${{ steps.server.outputs.branch }}
+          path: sc4mp-server
+
+      # The Python version the launcher is written for (see CONTRIBUTING.md)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      # The launcher imports tkinter, which needs the Tk library. No display is needed, since the tests open no windows
+      - name: Install Tk
+        if: runner.os == 'Linux'
+        run: python -c "import tkinter" || (sudo apt-get update && sudo apt-get install -y libtk8.6 && python -c "import tkinter")
+
+      # Catches syntax newer than that version, also in the files the tests don't run
+      - name: Check the code compiles
+        run: python -m compileall -q .
+
+      # No modules to install: the launcher and the server run without the ones in requirements.txt, and the tests only use the standard library
+      - name: Run the tests
+        timeout-minutes: 10
+        run: python -m unittest discover tests -v

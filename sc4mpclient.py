@@ -1526,6 +1526,10 @@ def sync_offline_regions(server: Server, progress=None) -> None:
 				continue
 			downloads.append([checksum, filesize, relpath])
 
+		# Report the start, which also stops here if the export window was closed while this waited for the lock or the file table
+		if progress is not None:
+			progress(0, total_size)
+
 		# Don't fill up the disk
 		download_size = sum(entry[1] for entry in downloads)
 		free_space = shutil.disk_usage(SC4MP_LAUNCHPATH).free

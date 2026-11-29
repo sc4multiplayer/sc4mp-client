@@ -4339,6 +4339,11 @@ class GameMonitor(th.Thread):
 				print(f'[WARNING] Not replacing "{city_path.name}", since it has changes that couldn\'t be pushed.')
 				return
 
+		# Don't overwrite a savegame that changed since the last check, which may be a save that isn't pushed yet. Retried like a locked file, after it's been pushed
+		for city_path in city_paths:
+			if city_path in self.cities and self.get_city_hashcode(city_path) != self.cities[city_path]:
+				raise PermissionError(f'"{city_path.name}" changed since it was last checked, so it may be a save that isn\'t pushed yet.')
+
 		# Already up to date
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
 			return

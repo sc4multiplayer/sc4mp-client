@@ -3742,6 +3742,9 @@ class GameMonitor(th.Thread):
 		# Deals added to the open city live, by its savegame and the neighbour's tile, as types from its side
 		self.live_deals: dict[tuple, set[int]] = {}
 
+		# The region view of each city the player pushed or loaded last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about
+		self.own_city_views: dict[tuple, dict] = {}
+
 		# Ping
 		self.ping = None
 		self.last_ping_time = None
@@ -3950,6 +3953,7 @@ class GameMonitor(th.Thread):
 				self.bridge.progress("Saving...")	# the last line of the game's chat while the push lasts, followed by the result
 				self.set_overlay_state('saving')
 				self.save(save_city_paths)
+				self.remember_own_cities(save_city_paths)
 				self.unpushed_cities.difference_update(save_city_paths)	# pushed (or rejected by the server, in which case they're salvaged)
 				break
 			except (NetworkException, socket.timeout, socket.error) as e: # Is `ConnectionResetError` a `socket.error`?
@@ -4937,7 +4941,7 @@ class GameMonitor(th.Thread):
 
 
 	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path):
-		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city's own savegame has (eg. ones its mayor made), or that were added to it live, aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
+		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city had when it was loaded or last pushed (eg. ones its mayor made), or that were added to it live, aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -4962,7 +4966,8 @@ class GameMonitor(th.Thread):
 			return None
 
 		new_deals = self.get_deals_with(new_region_view, city_coords, coords)
-		own_deals = self.get_deals_with(open_city, city_coords, coords) | self.live_deals.get((open_path, tuple(coords)), set())
+		own_city = self.own_city_views.get((region_path.name.lower(), city_coords), open_city)
+		own_deals = self.get_deals_with(own_city, city_coords, coords) | self.live_deals.get((open_path, tuple(coords)), set())
 		added = sorted(new_deals - old_deals - own_deals)
 		removed = sorted((old_deals - new_deals) & own_deals)
 		if not added and not removed:
@@ -5025,6 +5030,11 @@ class GameMonitor(th.Thread):
 			open_z = city_coords[1] * 64
 			open_size = open_city["citySizeX"] * 64
 
+			# Its deals as the player last pushed or loaded it, since the savegame may already have the ones the server wrote into it since. From now on, it's as it was loaded
+			key = (region_path.name.lower(), city_coords)
+			own_city = self.own_city_views.get(key, open_city)
+			self.own_city_views[key] = open_city
+
 			# The connections neighbours made to the city, which wait for it in its savegame until SC4 builds them when it loads it: the last change at each cell, if it's an addition
 			changes = {}
 			for pending in open_city["pendingConnections"] or []:
@@ -5053,9 +5063,9 @@ class GameMonitor(th.Thread):
 					self.show_new_connections(neighbor_coords, city_path, connections, loaded=True)
 
 				# Its deals with the city that the city's savegame doesn't have yet, and those it has that the neighbour cancelled
-				if neighbor["neighborDeals"] is not None and open_city["neighborDeals"] is not None:
+				if neighbor["neighborDeals"] is not None and own_city["neighborDeals"] is not None:
 					neighbor_deals = self.get_deals_with(neighbor, city_coords, neighbor_coords)
-					own_deals = self.get_deals_with(open_city, city_coords, neighbor_coords)
+					own_deals = self.get_deals_with(own_city, city_coords, neighbor_coords)
 					added = sorted(neighbor_deals - own_deals)
 					removed = sorted(own_deals - neighbor_deals)
 					if added or removed:
@@ -5063,6 +5073,18 @@ class GameMonitor(th.Thread):
 
 		except Exception as e:
 			show_error(f"Unable to read the connections and deals of the loaded city's neighbours.\n\n{e}", no_ui=True)
+
+
+	def remember_own_cities(self, city_paths: list[Path]) -> None:
+		"""Keeps the region views of the cities the player just pushed (see `own_city_views`)."""
+
+		for city_path in city_paths:
+			try:
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				self.own_city_views[(city_path.parent.name.lower(), (city["tileXLocation"], city["tileYLocation"]))] = city
+			except Exception as e:
+				show_error(e, no_ui=True)
 
 
 	def get_city_key(self, city_path: Path):

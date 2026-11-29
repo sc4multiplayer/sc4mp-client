@@ -76,8 +76,8 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		shutil.copy(server_copy, cache_path)
 
 		# Only the game monitor's own state that `replace_city` uses, so the running game monitor isn't touched
-		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={})
-		for name in ("replace_city", "get_city_hashcode"):
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
 			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
 		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
 

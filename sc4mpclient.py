@@ -7417,6 +7417,9 @@ class RegionsExportUI(tk.Toplevel):
 		self.syncing = False
 		self.synced = False	# whether it was synchronized just now, in this window
 		self.waiting = False
+		self.exporting = False
+		self.export_error = None
+		self.wait_for_export_id = None
 		self.cancelled = False
 		self.wait_for_sync_id = None
 		self.reset_entrybox_id = None
@@ -7444,10 +7447,9 @@ class RegionsExportUI(tk.Toplevel):
 		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
 		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
 
-		# Progress bar (while synchronizing)
-		self.progress_bar = ttk.Progressbar(self, orient='horizontal', mode='indeterminate', maximum=100)
+		# Progress bar (while synchronizing and exporting, always shown so the window doesn't change size)
+		self.progress_bar = ttk.Progressbar(self, orient='horizontal', mode='determinate', maximum=100)
 		self.progress_bar.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
-		self.progress_bar.grid_remove()
 
 		# Region frame
 		self.region_frame = tk.LabelFrame(self, text="Region")
@@ -7497,7 +7499,7 @@ class RegionsExportUI(tk.Toplevel):
 			self.destination_frame.entry["state"] = tk.DISABLED
 			self.destination_frame.button["state"] = tk.DISABLED
 			self.ok_cancel.ok_button["state"] = tk.DISABLED
-			self.progress_bar.grid()
+			self.progress_bar["mode"] = "indeterminate"
 			self.progress_bar.start(2)
 			th.Thread(target=self.sync, daemon=True).start()
 			self.wait_for_sync_id = self.after(100, self.wait_for_sync)
@@ -7666,10 +7668,10 @@ class RegionsExportUI(tk.Toplevel):
 
 	def destroy(self):
 
-		self.cancelled = True	# stops the sync (see `report_progress`)
+		self.cancelled = True	# stops the sync or the export (see `report_progress` and `report_export_progress`)
 
 		# So they don't run once the window is gone
-		for after_id in (self.wait_for_sync_id, self.reset_entrybox_id):
+		for after_id in (self.wait_for_sync_id, self.wait_for_export_id, self.reset_entrybox_id):
 			if after_id is not None:
 				self.after_cancel(after_id)
 
@@ -7686,51 +7688,123 @@ class RegionsExportUI(tk.Toplevel):
 
 	def ok(self):
 
-		if self.syncing:
+		if self.syncing or self.exporting:
 			return
 
-		try:
-			folder = self.get_folder()
-			if folder is None:
-				return
-			region = self.regions[self.region_frame.combo_box.current()]
-			if not self.export(region, folder):
-				return
-			self.destroy()
-			message = f'Exported "{region.name}" to "{folder}".'
-			if not self.synced:
-				message = f"{message}\n\nLast synchronized: {self.last_synced}"
-			messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(message))
-		except Exception as e:
-			show_error(f"An error occurred while exporting the region.\n\n{e}")
-
-
-	def export(self, region: Path, folder: Path) -> bool:
-		"""Copies a region from the copy into `folder`. Returns whether it was exported."""
+		folder = self.get_folder()
+		if folder is None:
+			return
+		region = self.regions[self.region_frame.combo_box.current()]
 
 		# Don't overwrite a region without asking
 		if folder.exists():
 			if not messagebox.askyesno(title=SC4MP_TITLE, message=f'"{folder}" already exists.\n\nDo you want to replace it?', icon="warning", parent=self):
-				return False
+				return
+
+		# Copy in a thread, since large regions take a while, showing the progress like the sync
+		self.export_region = region
+		self.export_folder = folder
+		self.exporting = True
+		self.size_copied = 0
+		self.copy_size = 0
+		self.region_frame.combo_box["state"] = tk.DISABLED
+		self.destination_frame.entry["state"] = tk.DISABLED
+		self.destination_frame.button["state"] = tk.DISABLED
+		self.ok_cancel.ok_button["state"] = tk.DISABLED
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 0
+		self.last_synced_label["text"] = "Exporting region... (0%)"
+		th.Thread(target=self.run_export, daemon=True).start()
+		self.wait_for_export_id = self.after(100, self.wait_for_export)
+
+
+	def run_export(self):
+
+		try:
+			self.export(self.export_region, self.export_folder, progress=self.report_export_progress)
+		except Exception as e:
+			self.export_error = e
+			if self.cancelled:
+				print("Stopped exporting the region, since the export window was closed.")
+		self.exporting = False
+
+
+	def report_export_progress(self, size_copied, copy_size):
+		"""Called by the export thread. Shown in `wait_for_export`. Stops the export if the window was closed."""
+
+		if self.cancelled:
+			raise ClientException("Export cancelled.")
+
+		self.size_copied = size_copied
+		self.copy_size = copy_size
+
+
+	def wait_for_export(self):
+
+		if self.cancelled:
+			return
+
+		if self.exporting:
+			if self.copy_size > 0:
+				percent = math.floor(100 * (self.size_copied / self.copy_size))
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Exporting region... ({percent}%)"
+			self.wait_for_export_id = self.after(100, self.wait_for_export)
+			return
+
+		self.destroy()
+
+		if self.export_error is not None:
+			show_error(f"An error occurred while exporting the region.\n\n{self.export_error}")
+			return
+
+		message = f'Exported "{self.export_region.name}" to "{self.export_folder}".'
+		if not self.synced:
+			message = f"{message}\n\nLast synchronized: {self.last_synced}"
+		messagebox.showinfo(title=SC4MP_TITLE, message=tk_safe(message))
+
+
+	def export(self, region: Path, folder: Path, progress=None) -> None:
+		"""Copies a region from the copy into `folder`, replacing it if it exists. `progress` is called with the bytes copied so far and in all. If it fails, what was copied is deleted, so there's no half-exported region."""
+
+		if folder.exists():
 			shutil.rmtree(folder)
 
 		folder.parent.mkdir(parents=True, exist_ok=True)
 
-		# Copy (never link) the files, since SC4 writes to them. The launcher's own files aren't needed
-		shutil.copytree(region, folder, ignore=shutil.ignore_patterns("_Database", "*.tmp"))
+		# The launcher's own files aren't needed
+		paths = []
+		for path in sorted(region.rglob("*")):
+			if path.is_file() and "_Database" not in path.relative_to(region).parts and path.suffix != ".tmp":
+				paths.append(path)
+		copy_size = sum(path.stat().st_size for path in paths)
 
-		# Name the region after its folder, so it can be told apart from other regions with the same name in SC4
-		config_path = folder / "region.ini"
-		config = configparser.RawConfigParser()
-		config.optionxform = str	# keep the keys as they were
-		config.read(config_path)
-		config.set("Regional Settings", "Name", folder.name)
-		with open(config_path, 'wt') as config_file:
-			config.write(config_file)
+		try:
+
+			# Copy (never link) the files, since SC4 writes to them
+			size_copied = 0
+			for path in paths:
+				destination = folder / path.relative_to(region)
+				destination.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(path, destination)
+				size_copied += path.stat().st_size
+				if progress is not None:
+					progress(size_copied, copy_size)
+
+			# Name the region after its folder, so it can be told apart from other regions with the same name in SC4
+			config_path = folder / "region.ini"
+			config = configparser.RawConfigParser()
+			config.optionxform = str	# keep the keys as they were
+			config.read(config_path)
+			config.set("Regional Settings", "Name", folder.name)
+			with open(config_path, 'wt') as config_file:
+				config.write(config_file)
+
+		except Exception:
+			shutil.rmtree(folder, ignore_errors=True)
+			raise
 
 		print(f'- exported "{region.name}" to "{folder}"')
-
-		return True
 
 
 class ServerLoaderUI(tk.Toplevel):

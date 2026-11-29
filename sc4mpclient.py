@@ -909,6 +909,8 @@ def start_sc4(bridge_port=None):
 		arguments.append('-f')
 	else:
 		arguments.append('-w')
+	if sc4mp_allow_multiple:
+		arguments.append('-AllowMultipleInstances')  # otherwise the game quits if another copy is running
 	arguments.extend(sc4mp_config["SC4"]["additional_properties"].split())  # assumes that properties do not have spaces
 
 	# `True` if the game is installed using Steam

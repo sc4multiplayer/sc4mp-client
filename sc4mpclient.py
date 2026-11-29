@@ -3730,6 +3730,9 @@ class GameMonitor(th.Thread):
 
 		# The md5's of the savegames as the game loaded them (reported by the SC4MP DLL) or as they were last pushed, by `get_city_key`. Sent with pushes, so the server can tell if it changed a city's neighbour deals since
 		self.loaded_hashcodes = {}
+		self.open_city_key = None	# the key (see `get_city_key`) of the city open in game
+		self.synced_hashcodes = {}	# the md5s of the server's copies of the open city, by key, until the SC4MP DLL says the game has what the neighbours changed in them
+		self.save_base_hashcodes = None	# `loaded_hashcodes` when the game started saving, which the push starts from
 
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
@@ -4325,8 +4328,9 @@ class GameMonitor(th.Thread):
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
+				if self.open_city_key == (region.lower(), tuple(coords)):
+					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
-				self.set_synced_hashcode(regions_path / region, coords, cache_path)
 				self.bridge.neighbor_saved(region, coords)
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
@@ -4341,6 +4345,10 @@ class GameMonitor(th.Thread):
 				self.download_retry_time = time.time() + self.DOWNLOAD_RETRY_DELAY
 			except Exception as e:
 				show_error(f"An error occurred while downloading a city saved by another mayor.\n\n{e}", no_ui=True)
+
+		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it
+		if self.open_city_key in self.synced_hashcodes:
+			self.bridge.synced(self.synced_hashcodes[self.open_city_key])
 
 
 	def update_chat(self):
@@ -4643,26 +4651,25 @@ class GameMonitor(th.Thread):
 		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
 		city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name
 		key = self.get_city_key(city_path)
+		self.open_city_key = key
+		self.synced_hashcodes.pop(key, None)
 		if key is not None:
 			self.loaded_hashcodes[key] = self.get_city_hashcode(city_path)
 
 
-	def set_synced_hashcode(self, region_path: Path, coords: tuple, cache_path: Path) -> None:
-		"""If the downloaded savegame (at `cache_path`) is of the city open in game, which the server changed when a neighbour saved, its next push starts from it: the SC4MP DLL makes the same changes in game (the neighbour's connections and deals), so the server syncs what the mayor removes or cancels from then on, and doesn't bring back what they already removed."""
+	def confirm_synced(self, hashcode: str) -> None:
+		"""When the SC4MP DLL says the game has what the neighbours changed in the server's copy of the open city with md5 `hashcode` (their connections and deals), the city's next push starts from that copy, so the server syncs what the mayor removes or cancels from then on, and doesn't bring back what they already removed."""
 
-		open_path = self.bridge.open_city_path
-		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
-			return
+		key = self.open_city_key
+		if key is not None and self.synced_hashcodes.get(key) == hashcode:
+			self.synced_hashcodes.pop(key)
+			self.loaded_hashcodes[key] = hashcode
 
-		key = (region_path.name.lower(), tuple(coords))
-		if key not in self.loaded_hashcodes:
-			return
 
-		city_path = region_path / PureWindowsPath(open_path).name
-		if self.get_city_key(city_path) != key:
-			return
+	def start_saving(self) -> None:
+		"""Keeps what the game has when it starts saving, since the SC4MP DLL may say it has more while the push is under way."""
 
-		self.loaded_hashcodes[key] = cache_path.name	# the md5 of the downloaded savegame
+		self.save_base_hashcodes = dict(self.loaded_hashcodes)
 
 
 	def show_city(self, name: str | None) -> None:
@@ -5281,7 +5288,10 @@ class GameMonitor(th.Thread):
 
 			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known, which the server handles like a push from an older launcher)
 			keys = [self.get_city_key(path) for path in save_city_paths]
-			s.save(base_hashcodes=[self.loaded_hashcodes.get(key) for key in keys])
+			base_hashcodes = self.save_base_hashcodes
+			if base_hashcodes is None:
+				base_hashcodes = self.loaded_hashcodes	# an older DLL, which doesn't say when the game saves
+			s.save(base_hashcodes=[base_hashcodes.get(key) for key in keys])
 			pushed_hashcodes = [self.get_city_hashcode(path) for path in save_city_paths]
 
 			# Send region name and file sizes
@@ -5314,6 +5324,7 @@ class GameMonitor(th.Thread):
 				for key, hashcode in zip(keys, pushed_hashcodes):
 					if key is not None:
 						self.loaded_hashcodes[key] = hashcode	# what the game has now
+				self.save_base_hashcodes = None
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)
@@ -5721,12 +5732,14 @@ class GameBridge(th.Thread):
 			print(f'- the game is exiting the city "{name}"')
 			self.city = None
 			self.open_city_path = None
+			self.game_monitor.open_city_key = None
 			self.game_monitor.show_city(None)
 
 		elif message_type == 'pre_save':
 			print(f'- the game is saving "{name}"')
 			self.saved_path = None
 			self.saving = True
+			self.game_monitor.start_saving()
 
 		elif message_type == 'saved':
 			self.saved_path = text('path') or None
@@ -5735,6 +5748,9 @@ class GameBridge(th.Thread):
 			print(f'- the game saved "{name}" ({self.saved_path})')
 			self.saving = False
 			self.saved.set()
+
+		elif message_type == 'synced':
+			self.game_monitor.confirm_synced(text('hashcode'))
 
 		elif message_type == 'chat':
 			self.chat(text('message').strip())
@@ -5871,6 +5887,12 @@ class GameBridge(th.Thread):
 		if not self.open_city_path:
 			return
 		self.send({'type': 'neighbor_connections_removed', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'text': text, 'connections': ";".join(f"{connection_type},{x},{z}" for connection_type, x, z in connections)})
+
+
+	def synced(self, hashcode: str) -> None:
+		"""Asks the SC4MP DLL to answer once the game has what was sent before (see `GameMonitor.confirm_synced`)."""
+
+		self.send({'type': 'synced', 'hashcode': hashcode})
 
 
 	def neighbor_saved(self, region: str, coords: tuple) -> None:

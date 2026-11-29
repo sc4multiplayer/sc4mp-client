@@ -2938,11 +2938,6 @@ class ServerLoader(th.Thread):
 				self.report("", "Synchronizing regions...")
 				self.load("regions")
 
-				# Before the region configs are changed by `prep_regions`
-				if sc4mp_config["STORAGE"]["offline_regions"]:
-					self.report("", "Saving regions...")
-					update_offline_regions(self.server, self.regions_file_table, complete=True)
-
 				self.report("", "Preparing plugins...")
 				self.prep_plugins()
 
@@ -3550,6 +3545,9 @@ class ServerLoader(th.Thread):
 
 		# Path to regions directory
 		regions_directory = Path(SC4MP_LAUNCHPATH) / "Regions"
+
+		# Update the local copy of the regions first, so it gets the region configs as the server has them, before the "[SC4MP]" prefix is added below
+		update_offline_regions(self.server, self.regions_file_table, complete=True)
 
 		# Loop through the server regions, add them to the server regions instance variable and add prefixes to the region names in the region config files
 		for child in regions_directory.iterdir():

@@ -7449,8 +7449,8 @@ class RegionsExportUI(tk.Toplevel):
 		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
 		self.destination_frame.entry.grid(row=0, column=0, columnspan=1, padx=(10,0), pady=10, sticky="we")
 
-		# Change button
-		self.destination_frame.button = ttk.Button(self.destination_frame, text="Change...", command=self.choose_destination)
+		# Browse button
+		self.destination_frame.button = ttk.Button(self.destination_frame, text="Browse...", command=self.choose_destination)
 		self.destination_frame.button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
 
 		# Ok/Cancel frame

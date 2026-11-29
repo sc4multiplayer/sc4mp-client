@@ -258,6 +258,10 @@ def main():
 		global sc4mp_exit_after
 		sc4mp_exit_after = args.exit_after
 
+		# --allow-multiple argument
+		global sc4mp_allow_multiple
+		sc4mp_allow_multiple = args.allow_multiple
+
 		# --host, --port and --password arguments
 		global sc4mp_host, sc4mp_port, sc4mp_password
 		sc4mp_host = args.host
@@ -352,7 +356,7 @@ def parse_args() -> Namespace:
 
 	parser.add_argument("--exit-after", help="exit after leaving the server", action="store_true")
 
-	parser.add_argument("--allow-multiple", help="allow more than one launcher to run at once", action="store_true")
+	parser.add_argument("--allow-multiple", help="allow more than one launcher, and game, to run at once", action="store_true")
 
 	# Unknown arguments, eg. the old single-dash flags, are ignored rather than stopping the launcher
 	args, unknown_args = parser.parse_known_args()
@@ -864,9 +868,9 @@ def start_sc4(bridge_port=None):
 	sc4mp_allow_game_monitor_exit_if_error = False
 	sc4mp_game_exit_ovveride = False
 
-	# Check if SC4 is already running
+	# Check if SC4 is already running (unless more than one launcher is allowed)
 	try:
-		if process_exists("simcity 4.exe"):
+		if not sc4mp_allow_multiple and process_exists("simcity 4.exe"):
 			show_error("SimCity 4 is already running!")
 			return
 	except Exception as e:
@@ -905,6 +909,8 @@ def start_sc4(bridge_port=None):
 		arguments.append('-f')
 	else:
 		arguments.append('-w')
+	if sc4mp_allow_multiple:
+		arguments.append('-AllowMultipleInstances')  # otherwise the game quits if another copy is running
 	arguments.extend(sc4mp_config["SC4"]["additional_properties"].split())  # assumes that properties do not have spaces
 
 	# `True` if the game is installed using Steam

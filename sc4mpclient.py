@@ -716,7 +716,7 @@ def load_database():
 	# The size and modification time of each file in the cache when it was verified, by name (see `is_cached`)
 	global sc4mp_cache_index
 	try:
-		sc4mp_cache_index = load_json(Path(SC4MP_LAUNCHPATH) / "_Cache" / "index.json")
+		sc4mp_cache_index = load_json(Path(SC4MP_LAUNCHPATH) / "_Database" / "cache.json")
 	except Exception as e:
 		show_error(f"Failed to load the cache index, so the cached files will be verified again.\n\n{e}", no_ui=True)
 		sc4mp_cache_index = {}
@@ -1123,7 +1123,7 @@ def save_cache_index() -> None:
 	for name, stamp in sc4mp_cache_index.copy().items():
 		if (cache_directory / name).exists():
 			index[name] = stamp
-	update_json(cache_directory / "index.json", index)
+	update_json(Path(SC4MP_LAUNCHPATH) / "_Database" / "cache.json", index)
 
 
 def load_json(filename):

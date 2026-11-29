@@ -3009,7 +3009,7 @@ class ServerLoader(th.Thread):
 									continue
 								else:
 									raise ClientException("Connection cancelled.")
-						else:
+						elif relpath.suffix.lower() in SC4MP_RISKY_FILE_EXTENSIONS:
 							print(f"[WARNING] Downloading risky file: \"{relpath.name}\"")
 
 					# For DLL plugins

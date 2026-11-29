@@ -4773,7 +4773,7 @@ class GameMonitor(th.Thread):
 
 
 	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
-		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go into the city open in game, as `(type, x, z)`, where `x` and `z` are the open city's cell they come in at. Empty if no city in that region is open, or if anything can't be read."""
+		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go into the city open in game, as `(type, x, z)`, where `x` and `z` are the open city's cell they come in at. Connections the open city made itself don't count (the neighbour's end of them is saved when the neighbour next saves). Empty if no city in that region is open, or if anything can't be read."""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -4787,6 +4787,11 @@ class GameMonitor(th.Thread):
 			open_x = open_city["tileXLocation"] * 64
 			open_z = open_city["tileYLocation"] * 64
 			open_size = open_city["citySizeX"] * 64
+
+			# The cells just outside the open city's edge where its own connections go out, by type
+			own_cells = set()
+			for connection_type, x, z in open_city["neighborConnections"] or []:
+				own_cells.add((connection_type, open_x + x, open_z + z))
 
 			# The downloaded city's connections, and those of its local copy (found by its tile, since the local file name may differ)
 			with SC4Savegame(cache_path, error_callback=None) as savegame:
@@ -4815,6 +4820,15 @@ class GameMonitor(th.Thread):
 				continue
 			cell_x = tile_x * 64 + x
 			cell_z = tile_z * 64 + z
+
+			# The open city's own connection across the same border, whose cell outside it is next to this one's
+			own = False
+			for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+				if (connection_type, cell_x + dx, cell_z + dz) in own_cells:
+					own = True
+			if own:
+				continue
+
 			if open_x <= cell_x < open_x + open_size and open_z <= cell_z < open_z + open_size:
 				connections.append((connection_type, cell_x - open_x, cell_z - open_z))
 		return connections

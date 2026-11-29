@@ -698,10 +698,14 @@ def create_subdirectories() -> None:
 		file.write("These files are OK to delete, but some of your in-game settings may change if you do.")
 	with open(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
 		file.write("These files are OK to delete if you want to save disk space. Don't do it while the launcher is running though.")
-	with open(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___", "w") as file:
-		file.write("Deleting these files can cause you to lose access to your claims in servers you've joined. Only delete them if you know what you're doing.\n\nSharing these files with someone else will let that person access all your claims and mess with your cities. Don't do it!")
-	with open(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___", "w") as file:
-		file.write("Deleting these files will make you unable to restore the salvaged savegames stored here. If you don't care about that, then go ahead and delete them.")
+	with open(launchdir / "_Database" / "_README.txt", "w") as file:
+		file.write("This folder holds what the launcher knows about the servers you've joined, including the login details that show those servers it's you.\n\nIt's not safe to delete. Without these files, you can lose access to the cities you've claimed on those servers.\n\nDon't share these files with anyone. They would let that person log in as you and change your cities.")
+	with open(launchdir / "_Salvage" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the cities you saved on servers. Each copy is deleted as soon as the server accepts the save, so the ones left here are from saves that failed. The next time you join that server, the latest of them is put in the Downloads region, so you can get your city back.\n\nIt's safe to delete these files if you don't need those cities anymore.")
+
+	# Replaced by the readme files above
+	(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___").unlink(missing_ok=True)
+	(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___").unlink(missing_ok=True)
 
 
 def load_database():

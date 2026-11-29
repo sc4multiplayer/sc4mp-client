@@ -28,7 +28,6 @@ from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from tkinter import Menu, filedialog, messagebox, ttk
-from tkinter import font as tkfont
 from typing import Optional, Union
 
 try:
@@ -681,10 +680,6 @@ def create_subdirectories() -> None:
 		Path("Regions")
 	] #"SC4MPBackups", os.path.join("_Cache","Plugins"), os.path.join("_Cache","Regions")]
 
-	# Update old directory names
-	#if (os.path.exists(os.path.join(SC4MP_LAUNCHPATH, "_Profiles"))):
-	#	os.rename(os.path.join(SC4MP_LAUNCHPATH, "_Database"), os.path.join(SC4MP_LAUNCHPATH, "_Database"))
-
 	# Create new directories
 	launchdir = Path(SC4MP_LAUNCHPATH)
 	launchdir.mkdir(exist_ok=True, parents=True)
@@ -696,18 +691,25 @@ def create_subdirectories() -> None:
 			raise ClientException("Failed to create SC4MP subdirectories.\n\n" + str(e)) from e
 
 	# Create notice files
-	with open(launchdir / "_Cache" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete if you want to save disk space. You can also delete them in the launcher in the storage settings.")
-	with open(launchdir / "_Configs" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete, but some of your in-game settings may change if you do.")
-	with open(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete if you want to save disk space. Don't do it while the launcher is running though.")
-	with open(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___", "w") as file:
-		file.write("Deleting these files can cause you to lose access to your claims in servers you've joined. Only delete them if you know what you're doing.\n\nSharing these files with someone else will let that person access all your claims and mess with your cities. Don't do it!")
-	with open(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___", "w") as file:
-		file.write("Deleting these files will make you unable to restore the salvaged savegames stored here. If you don't care about that, then go ahead and delete them.")
+	with open(launchdir / "_Cache" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the files the launcher downloaded from servers, so it doesn't have to download them again.\n\nIt's safe to delete these files if you want to save disk space. You can also clear the cache in the launcher's storage settings.")
+	with open(launchdir / "_Configs" / "_README.txt", "w") as file:
+		file.write("This folder holds the SimCity 4 settings you use on each server, which the launcher puts back when you join it.\n\nIt's safe to delete these files, but some of your in-game settings may change if you do.")
+	with open(launchdir / "_Temp" / "_README.txt", "w") as file:
+		file.write("This folder holds temporary files.\n\nIt's safe to delete these files if you want to save disk space, but not while the launcher is running.")
+	with open(launchdir / "_Database" / "_README.txt", "w") as file:
+		file.write("This folder holds what the launcher knows about the servers you've joined, including the login details that show those servers it's you.\n\nIt's not safe to delete. Without these files, you can lose access to the cities you've claimed on those servers.\n\nDon't share these files with anyone. They would let that person log in as you and change your cities.")
+	with open(launchdir / "_Salvage" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the cities you saved on servers. Each copy is deleted as soon as the server accepts the save, so the ones left here are from saves that failed. The next time you join that server, the latest of them is put in the Downloads region, so you can get your city back.\n\nIt's safe to delete these files if you don't need those cities anymore.")
 	with open(launchdir / "_Saved" / "_README.txt", "w") as file:
 		file.write("This folder holds copies of the regions you've played in on each server, so you can export them from the server browser, even after a server goes offline.\n\nIt's safe to delete these files, but then you won't be able to export those regions.")
+
+	# Replaced by the readme files above
+	(launchdir / "_Cache" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Configs" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___").unlink(missing_ok=True)
+	(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___").unlink(missing_ok=True)
 
 
 def load_database():
@@ -839,10 +841,6 @@ def get_sc4_path() -> Optional[Path]:
 			Path("~/.local/share/Steam/steamapps/common/SimCity 4 Deluxe/Apps/SimCity 4.exe").expanduser(),
 
 		]
-
-	# for possible_path in possible_paths:
-	# 	if possible_path.is_file():
-	# 		print(possible_path)
 
 	# Return the FIRST path that exists in the list
 	for possible_path in possible_paths:
@@ -1266,9 +1264,6 @@ def region_open(region) -> bool:
 	"""Checks if a given region is open in SC4."""
 	return region == get_last_region_name()
 
-	#cfg_path = get_sc4_cfg_path()
-	#return b"\x00" + region.encode() + b"\x00" in DBPF(cfg_path, error_callback=show_error).decompress_subfile("a9dd6e06").read()
-
 
 def refresh_region_open() -> bool:
 	"""Checks if the refresh region is open in SC4"""
@@ -1580,7 +1575,6 @@ def window_open(image_name):
     """
 
     pids = get_image_pids(image_name)
-    # print(f"PIDs for {image_name}: {pids}")  # Debugging
 
     if not pids:
         return False  # No matching processes found
@@ -2147,7 +2141,6 @@ class ServerList(th.Thread):
 					#if len(filter) > 0:
 					try:
 						category, search_terms = self.filters(filter)
-						#print("Filtering by \"" + category + "\" and " + str(search_terms) + "...")
 						if category == "History":
 							self.ui.tree['displaycolumns'] = ("#1", "#2", "#3", "#4", "#6")
 							#self.ui.tree.column("#5", width=0)
@@ -2173,15 +2166,9 @@ class ServerList(th.Thread):
 								#self.ui.tree.reattach(server_id, self.ui.tree.parent(server_id), self.in_order_index(self.servers[server_id]))
 					except Exception as e:
 						show_error("An error occurred while filtering the server list.", no_ui=True)
-					#elif len(self.hidden_servers) > 0:
-					#	server_ids = self.hidden_servers
-					#	for server_id in server_ids:
-					#		self.hidden_servers.remove(server_id)
-					#		#self.ui.tree.reattach(server_id, self.ui.tree.parent(server_id), self.in_order_index(self.servers[server_id]))
 
 					# Sort the tree
 					if not self.sorted():
-						#print("Sorting...")
 						server_ids = self.ui.tree.get_children()
 						for index in range(len(server_ids) - 1):
 							server_a_id = server_ids[index]
@@ -2190,13 +2177,6 @@ class ServerList(th.Thread):
 							server_b = self.servers[server_b_id]
 							if not self.in_order(server_a, server_b):
 								self.ui.tree.move(server_b_id, self.ui.tree.parent(server_b_id), index)
-						"""server_indices = dict()
-						for server_id in server_ids:
-							server_indices[server_id] = server_ids.index(server_id)
-						self.sort(server_indices)
-						for server_id in server_ids:
-							if (not server_id in self.hidden_servers):
-								self.ui.tree.move(server_id, self.ui.tree.parent(server_id), server_indices[server_id])"""
 
 					# Update the tree
 					server_ids = self.ui.tree.get_children()
@@ -2654,11 +2634,6 @@ class ServerFetcher(th.Thread):
 						self.server.stat_actual_download = sc4mp_servers_database[self.server.server_id]["stat_actual_download"]
 					except Exception:
 						pass
-					#else:
-					#	try:
-					#		self.server.stat_ping = sc4mp_servers_database[self.server.server_id]["stat_ping"]
-					#	except Exception:
-					#		pass
 
 				#print("- adding server to server list...")
 
@@ -2737,7 +2712,6 @@ class ServerPinger(th.Thread):
 			while not self.parent.end:
 				time.sleep(len(self.parent.servers) + 1)
 				if not self.parent.pause:
-					#print(f"Pinging {self.server.host}:{self.server.port}")
 					ping = self.server.ping()
 					if ping != None:
 						self.server.stat_ping = ping #int((self.server.stat_ping + ping) / 2)
@@ -3121,7 +3095,6 @@ class ServerLoader(th.Thread):
 
 						# If the destination file is a link, or the md5's match, continue to the next iteration of the loop
 						if os.path.islink(dest) or md5(src) == md5(dest):
-							#print(f'- verified "{dest}"')
 							continue
 
 						# If the md5's don't match, delete the destination file
@@ -3213,7 +3186,7 @@ class ServerLoader(th.Thread):
 									continue
 								else:
 									raise ClientException("Connection cancelled.")
-						else:
+						elif relpath.suffix.lower() in SC4MP_RISKY_FILE_EXTENSIONS:
 							print(f"[WARNING] Downloading risky file: \"{relpath.name}\"")
 
 					# For DLL plugins
@@ -5564,7 +5537,6 @@ class RegionsRefresher(th.Thread):
 						filesize_read = 0
 						with d.open("wb") as dest, t.with_name(t.name + ".tmp").open("wb") as cache:
 							for chunk in chunks:
-								filesize_remaining = filesize - filesize_read
 								for file in [dest, cache]:
 									file.write(chunk)
 								filesize_read += len(chunk)
@@ -5661,9 +5633,6 @@ class UI(tk.Tk):
 
 
 
-		#print("Initializing...")
-
-
 		# Init
 
 		super().__init__()
@@ -5735,12 +5704,6 @@ class UI(tk.Tk):
 		help.add_command(label="Logs...", command=open_logs)
 		help.add_separator()
 		help.add_command(label="Feedback...", command=lambda:webbrowser.open_new_tab(SC4MP_ISSUES_URL))
-		#feedback_submenu = Menu(help, tearoff=0)
-		#feedback_submenu.add_command(label=SC4MP_FEEDBACK_LINKS[0][0], command=lambda:webbrowser.open_new_tab(SC4MP_FEEDBACK_LINKS[0][1]))
-		#feedback_submenu.add_command(label=SC4MP_FEEDBACK_LINKS[1][0], command=lambda:webbrowser.open_new_tab(SC4MP_FEEDBACK_LINKS[1][1]))
-		#for link in SC4MP_FEEDBACK_LINKS:
-		#	feedback_submenu.add_command(label=link[0], command=lambda:webbrowser.open_new_tab(link[1])) #TODO why does the github button open discord?
-		#help.add_cascade(label="Feedback", menu=feedback_submenu)
 		menu.add_cascade(label="Help", menu=help)
 
 		self.config(menu=menu)
@@ -5791,11 +5754,6 @@ class UI(tk.Tk):
 	def show_error(self, *args):
 
 		fatal_error()
-
-
-	def to_implement(self):
-
-		tk.messagebox.showerror(title=SC4MP_TITLE, message="This feature is incomplete and will be available in future versions of the client.")
 
 
 	def general_settings(self):
@@ -5872,8 +5830,6 @@ class GeneralSettingsUI(tk.Toplevel):
 
 	def __init__(self):
 
-
-		#print("Initializing...")
 
 		# Init
 		super().__init__()
@@ -6065,8 +6021,6 @@ class StorageSettingsUI(tk.Toplevel):
 	def __init__(self):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -6228,8 +6182,6 @@ class SC4SettingsUI(tk.Toplevel):
 
 	def __init__(self):
 
-
-		#print("Initializing...")
 
 		# Init
 		super().__init__()
@@ -6807,8 +6759,6 @@ class AboutUI(tk.Toplevel):
 	def __init__(self):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -6896,9 +6846,6 @@ class ServerListUI(tk.Frame):
 
 	def __init__(self, root):
 
-
-
-		#print("Initializing...")
 
 
 		# Parameters
@@ -7449,8 +7396,6 @@ class ServerLoaderUI(tk.Toplevel):
 	def __init__(self, server):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -7561,9 +7506,6 @@ class ServerBackgroundUI(tk.Toplevel):
 		# Fetch loading screen image
 		th.Thread(target=self.fetch_background, daemon=True).start()
 
-		# Loop
-		#self.after(100, self.loop)
-
 
 	def reload_image(self, event=None):
 
@@ -7636,17 +7578,6 @@ class ServerBackgroundUI(tk.Toplevel):
 		self.after(3000, lambda: th.Thread(target=self.fetch_background, daemon=True).start())
 
 
-	# def loop(self):
-
-	# 	if sc4mp_ui.winfo_viewable():
-	# 		self.destroy()
-	# 	#elif process_exists("simcity 4.exe"):
-	# 	#	self.destroy()
-	# 		#self.after(10000, self.destroy)
-	# 	elif not self.destroyed:
-	# 		self.after(100, self.loop)
-
-
 	def destroy(self):
 
 		self.destroyed = True
@@ -7659,9 +7590,6 @@ class ServerDetailsUI(tk.Toplevel):
 
 	def __init__(self, server: Server):
 		"""TODO"""
-
-
-		#print("Initializing...")
 
 
 		# Init
@@ -7822,25 +7750,6 @@ class ServerDetailsUI(tk.Toplevel):
 
 			pass
 
-		#options_frame = tk.Frame(self.info_frame)
-		#options_frame.grid(row=1, column=0, sticky="sw")
-
-		#copy_link_button = ttk.Button(options_frame, text="Copy link", command=lambda: copy_to_clipboard(f"sc4mp://{self.server.host}:{self.server.port}"))
-		#copy_link_button.grid(row=0, column=0, padx=20, pady=10)
-
-		#invite_link_label = ttk.Label(self.info_frame, text="Link: ")
-		#invite_link_label.grid(row=1, column=0)
-
-		#invite_link_entry = ttk.Entry(self.info_frame)
-		#invite_link_entry.insert(0, f"sc4mp://{self.server.host}:{self.server.port}")
-		#invite_link_entry.grid(row=1, column=1)
-
-		#self.info_frame.rules_frame: ttk.LabelFrame = ttk.Labelframe(self.info_frame, text="Rules")
-		#self.info_frame.rules_frame.grid(row=0, column=0)
-
-		#self.info_frame.rules_frame.label = ttk.Label(self.info_frame.rules_frame, text="TEST")
-		#self.info_frame.rules_frame.label.grid(row=0, column=0)
-
 		self.notebook.add(self.info_frame, text="Info")
 
 
@@ -7853,12 +7762,6 @@ class ServerDetailsUI(tk.Toplevel):
 		# Create notebook frames asynchronously
 
 		th.Thread(target=self.create_notebook_frames).start()
-
-		#self.chain_functions([
-		#	self.create_mayors_frame,
-		#	self.create_cities_frame,
-		#	lambda: th.Thread(target=self.create_files_frame).start()
-		#])
 
 
 		# Update window size periodically
@@ -7957,17 +7860,6 @@ class ServerDetailsUI(tk.Toplevel):
 						return
 			elif type(current_focus) is ttk.Entry:
 				return
-				#current_selection = current_focus.selection()
-				#if len(current_selection) > 0:
-				#	current_selection = current_selection[0]
-				#	if current_selection not in current_focus.get_children("") or right:
-				#		return
-					#if len(current_focus.get_children(current_selection)) > 0:
-						#right = not left
-						#expanded = current_focus.item(current_selection, "open")
-						#collapsed = not expanded
-						#if collapsed and right or expanded and left:
-					#	return
 
 			self.notebook.focus_set()
 
@@ -8021,8 +7913,6 @@ class ServerDetailsUI(tk.Toplevel):
 			self.maxsize(new_window_width, new_window_height)
 			self.minsize(new_window_width, new_window_height)
 			self.geometry(f"{new_window_width}x{new_window_height}+{new_window_x}+{new_window_y}")
-
-			#print(f"Resized to {new_window_width}x{new_window_height}.")
 
 			self.after(100, self.update_window_size)
 
@@ -8079,7 +7969,7 @@ class ServerDetailsUI(tk.Toplevel):
 
 		while not self.destroyed:
 			try:
-				return load_json(*args, *kwargs)
+				return load_json(*args, **kwargs)
 			except json.decoder.JSONDecodeError:
 				time.sleep(1)
 
@@ -8729,65 +8619,6 @@ class StatisticsTreeUI(tk.Frame):
 
 			show_error(f"An error occurred while filtering.\n\n{e}", no_ui=True)
 
-			#self.query = query
-
-			# Cache the tree structure if not already cached
-			#if not hasattr(self, "original_tree"):
-			#	self.original_tree = {}
-			#	self.original_indices = {}
-
-			#	def cache_tree_structure(parent):
-			#		"""Recursively cache the tree structure and indices."""
-			#		children = tree.get_children(parent)
-			#		self.original_tree[parent] = children
-			#		self.original_indices[parent] = {child: idx for idx, child in enumerate(children)}
-			#		for child in children:
-			#			cache_tree_structure(child)
-			#
-			#	cache_tree_structure("")
-
-			#def recursive_filter(parent, query):
-			#	"""Recursively filter the items in the tree."""
-			#	match_found = False  # Tracks if any child matches the query
-
-			#	visible_children = []
-
-			#	for child in self.original_tree.get(parent, []):
-			#		# Get the text of the current item
-			#		item_text = tree.item(child, "text").lower()
-			#		child_match = query in item_text if query else True  # Match all if query is empty
-
-			#		# Recursively filter the children of this child
-			#		child_visible = recursive_filter(child, query)
-
-			#		# Show this item if it or any of its descendants match
-			#		if child_match or child_visible:
-			#			visible_children.append(child)
-			#			match_found = True
-			#		else:
-			#			if child in tree.get_children(parent):
-			#				tree.detach(child)  # Detach the item
-
-				# Reattach children in original order
-			#	for child in visible_children:
-			#		tree.reattach(child, parent, "end")
-
-			#	return match_found
-
-			#if not query:
-				# Reset the tree to its original structure
-			#	def reset_tree(parent):
-			#		children = self.original_tree.get(parent, [])
-			#		for child in children:
-			#			if child not in tree.get_children(parent):
-			#				tree.reattach(child, parent, "end")
-			#			reset_tree(child)
-
-			#	reset_tree("")
-			#else:
-			#	# Start recursive filtering from the root
-			#	recursive_filter("", query)
-
 		# Continue filtering periodically
 		self.after(100, self.filter_treeview)
 
@@ -8927,7 +8758,6 @@ class StatisticsTreeUI(tk.Frame):
 
 	def winfo_width(self):
 
-		#print(self.tree_canvas.configure("width"))
 		#self.scrollbar.lift()
 
 		tree_width = self.get_tree_width()
@@ -9551,8 +9381,6 @@ class RegionsRefresherUI(tk.Toplevel):
 	def __init__(self, server):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -9594,7 +9422,6 @@ class RegionsRefresherUI(tk.Toplevel):
 
 	def overlay(self):
 
-		#print("Overlaying...")
 		try:
 			self.overrideredirect(True)
 			self.lift()
@@ -9756,7 +9583,6 @@ class ReleaseNotesUI(tk.Toplevel):
 			else:
 				for line_number in range(len(lines)):
 					line = lines[line_number]
-					bold = "**" in line
 					bulleted = line.startswith("- ")
 					for sequence in ["**", "- "]:
 						line = line.replace(sequence, "")

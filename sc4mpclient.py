@@ -4324,7 +4324,7 @@ class GameMonitor(th.Thread):
 		if isinstance(self.ui, GameMonitorUI):
 			self.ui.chat_batch_start()
 
-		while event := self.event_listener.pop(('chat', 'user_join', 'user_leave', 'city_founded', 'welcome', 'motd')):
+		while event := self.event_listener.pop(('chat', 'user_join', 'user_leave', 'city_founded', 'nuclear_meltdown', 'welcome', 'motd')):
 			try:
 				self.show_chat_event(*event)
 			except Exception as e:
@@ -4389,6 +4389,26 @@ class GameMonitor(th.Thread):
 			return
 
 		# New cities
+		# A nuclear power plant exploded in a player's city: a line in chat, and the SC4MP DLL's environment advisor in the other players' open cities
+		if event_type == 'nuclear_meltdown':
+			city = text(event.get('city')) or "a city"
+			line = f"{name}'s nuclear power plant exploded in {city}!"
+			key = (str(event.get('time')), user_id, line)	# skip the ones already shown (recent ones are sent again when the event listener reconnects)
+			if key in self.chat_messages:
+				return
+			self.chat_messages.add(key)
+			self.chat_motd_last = False
+			if not event.get('history'):
+				print(line)
+			if isinstance(self.ui, GameMonitorUI):
+				self.ui.add_chat_info(line)
+			if self.overlay_ui is not None and not event.get('history'):
+				self.overlay_ui.show_message(line)
+			self.bridge.notify(line, history=bool(event.get('history')))
+			if not event.get('history') and not self.is_own(user_id):
+				self.bridge.neighbor_meltdown(name, city)
+			return
+
 		if event_type == 'city_founded':
 			city = text(event.get('city')) or "a city"
 			region = text(event.get('region'))
@@ -4443,6 +4463,13 @@ class GameMonitor(th.Thread):
 		# The name's color is picked from the name as the Chat tab gets it (with characters Tk can't show replaced), so it's the same in both
 		color = GameMonitorUI.CHAT_NAME_COLORS[chat_name_color(tk_safe(name), user_id)]
 		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id))
+
+
+	def send_meltdown(self, city: str) -> None:
+		"""Tells the server a nuclear power plant exploded in one of the player's cities, which tells the other players. Raises an error if it can't (eg. a server that doesn't know about meltdowns)."""
+
+		with self.server.socket() as s:
+			s.meltdown(city)
 
 
 	def send_chat(self, message: str) -> None:
@@ -5286,6 +5313,9 @@ class GameBridge(th.Thread):
 		elif message_type == 'command':
 			self.command(text('command').strip())
 
+		elif message_type == 'nuclear_meltdown':
+			self.meltdown(name)
+
 		else:
 			print(f'[WARNING] Ignored a message from the SC4MP DLL with type "{message_type}"')
 
@@ -5304,6 +5334,23 @@ class GameBridge(th.Thread):
 			except Exception as e:
 				show_error(e, no_ui=True)
 				self.notify(f"Your message wasn't sent. {e}")	# in the chat, where the player is looking, rather than a dialog
+
+		th.Thread(target=send, daemon=True).start()
+
+
+	def meltdown(self, city: str) -> None:
+		"""Tells the server that a nuclear power plant exploded in the open city, `city`, so the other players hear about it. Only the player's own cities count, and guests' never do. In the background, since it asks the server."""
+
+		if not city or self.game_monitor.guest:
+			return
+
+		print(f'- a nuclear power plant exploded in "{city}", telling the server')
+
+		def send():
+			try:
+				self.game_monitor.send_meltdown(city)
+			except Exception as e:
+				print(f"[WARNING] Unable to tell the server about the nuclear meltdown. {e}")	# eg. another mayor's city, or an older server
 
 		th.Thread(target=send, daemon=True).start()
 
@@ -5399,6 +5446,12 @@ class GameBridge(th.Thread):
 
 		print(f'- taking over "{name}" from {old_mayor_name}, setting its mayor name to {mayor_name}')
 		self.send({'type': 'takeover', 'path': path, 'mayor': mayor_name})
+
+
+	def neighbor_meltdown(self, mayor: str, city: str) -> None:
+		"""Has the DLL bring up the environment advisor about a nuclear power plant that exploded in `mayor`'s city `city`."""
+
+		self.send({'type': 'neighbor_meltdown', 'mayor': mayor, 'city': city})
 
 
 	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:

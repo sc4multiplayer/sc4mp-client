@@ -6,6 +6,7 @@ import unittest
 
 import harness
 import launcher
+from core.networking import RefusedException
 
 
 class GameMonitorTest(launcher.LauncherTestCase):
@@ -22,6 +23,19 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
 		cls.addClassCleanup(cls.dll.close)
+
+
+	def meltdowns_supported(self):
+		"""Whether the server relays nuclear meltdowns (older servers drop the connection on the request)."""
+
+		try:
+			with self.server.connect("meltdown-probe") as s:
+				s.meltdown("Nowhere")
+		except RefusedException:
+			return True	# "That isn't one of your cities."
+		except Exception:
+			return False
+		return True
 
 
 	def test_saved_city_is_pushed(self):
@@ -42,6 +56,31 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(tile["owner"], harness.hash_user_id(self.joined_server.user_id))
 		self.assertEqual(tile["city_name"], "Llamaville")
 		self.assertEqual(tile["hashcode"], harness.md5(path))
+
+		# A nuclear power plant exploding there reaches the other players
+		if not self.meltdowns_supported():
+			return
+		listener = self.server.subscribe("meltdown-listener")
+		self.addCleanup(listener.close)
+		self.dll.send(type="nuclear_meltdown", name="Llamaville", path=str(path))
+		event = listener.wait_for("nuclear_meltdown", timeout=30, city="Llamaville")
+		self.assertEqual(event["user_id"], harness.hash_user_id(self.joined_server.user_id))
+
+
+	def test_meltdown_elsewhere_brings_the_advisor(self):
+
+		if not self.meltdowns_supported():
+			self.skipTest("The server doesn't relay nuclear meltdowns.")
+
+		savegame = harness.make_savegame(self.server.savegame_path(20, 12), self.temporary_directory() / "city.sc4", city="Fallout", mayor="Dora", date=2)
+		self.assertEqual(self.server.push("dora", [savegame]), "ok")
+
+		with self.server.connect("dora") as s:
+			s.meltdown("Fallout")
+
+		# The DLL brings up the environment advisor, and chat says what happened
+		self.assertIsNotNone(self.dll.wait_for("neighbor_meltdown", mayor="Dora", city="Fallout"), self.dll.messages)
+		self.assertIsNotNone(self.dll.wait_for("notify", text="Dora's nuclear power plant exploded in Fallout!"), self.dll.messages)
 
 
 	def test_other_players_city_is_downloaded(self):

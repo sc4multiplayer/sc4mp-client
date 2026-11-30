@@ -4284,13 +4284,15 @@ class GameMonitor(th.Thread):
 				entry = entries.get(f"{region}/{event['filename']}")
 				if region not in region_names or entry is None:
 					continue	# not one of the player's regions, or the savegame was replaced again since (another event will follow)
+				if any(download[2] == entry for download in downloads):
+					continue	# the city was saved more than once since the last download, and only its latest savegame is needed
 				downloads.append((region, tuple(event['coords']), entry))
 			if resync:
 				for relpath, entry in entries.items():
 					region, _, filename = relpath.partition("/")
 					if region not in region_names or "/" in filename or not filename.endswith(".sc4"):
 						continue
-					if entry[0] not in [hashcode for path, hashcode in self.cities.items() if path.parent.name == region]:
+					if entry[0] not in [hashcode for path, hashcode in self.cities.items() if path.parent.name == region] and not any(download[2] == entry for download in downloads):
 						downloads.append((region, None, entry))
 
 			if not downloads:

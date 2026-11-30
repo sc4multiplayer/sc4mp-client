@@ -6047,8 +6047,8 @@ class GeneralSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 490)
-		self.minsize(450, 490)
+		self.maxsize(450, 510)
+		self.minsize(450, 510)
 		self.grid()
 		center_window(self)
 
@@ -6104,7 +6104,7 @@ class GeneralSettingsUI(tk.Toplevel):
 
 		# Autosave frame
 		self.autosave_frame = tk.LabelFrame(self, text="Autosave")
-		self.autosave_frame.grid(row=2, column=0, columnspan=2, padx=10, pady=(10,0), sticky="nw")
+		self.autosave_frame.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
 
 		# Autosave checkbutton
 		self.autosave_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["autosave"])

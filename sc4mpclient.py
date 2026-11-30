@@ -5215,8 +5215,9 @@ class GameMonitor(th.Thread):
 
 
 	def remember_own_cities(self, city_paths: list[Path]) -> None:
-		"""Keeps the region views of the cities the player just pushed (see `own_city_views`)."""
+		"""Keeps the region views of the cities the player just pushed (see `own_city_views`). They have the deals added live too, as the player kept or cancelled them, so those aren't remembered apart anymore: a deal the player cancelled isn't one a neighbour can call off."""
 
+		self.live_deals.clear()	# only the open city has any, and it's the one pushed
 		for city_path in city_paths:
 			try:
 				with SC4Savegame(city_path, error_callback=None) as savegame:

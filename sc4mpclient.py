@@ -5071,6 +5071,16 @@ class GameMonitor(th.Thread):
 		0x4773FFE5: ("send us their garbage", "take their garbage"),	# import garbage
 	}
 
+	# The same, with the deal's amount, in the units the game shows (eg. "sell us 1,000 MWh of power")
+	DEAL_AMOUNT_TEXTS = {
+		0x4773FFE0: "sell us {:,} MWh of power",
+		0x4773FFE1: "buy {:,} MWh of power from us",
+		0x4773FFE2: "sell us {:,} gallons of water",
+		0x4773FFE3: "buy {:,} gallons of water from us",
+		0x4773FFE4: "take {:,} tons of our garbage",
+		0x4773FFE5: "send us {:,} tons of their garbage",
+	}
+
 	# The same deal from the other city's side
 	DEAL_OPPOSITES = {0x4773FFE0: 0x4773FFE1, 0x4773FFE1: 0x4773FFE0, 0x4773FFE2: 0x4773FFE3, 0x4773FFE3: 0x4773FFE2, 0x4773FFE4: 0x4773FFE5, 0x4773FFE5: 0x4773FFE4}
 
@@ -5081,20 +5091,27 @@ class GameMonitor(th.Thread):
 	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> set[int]:
 		"""The types of the deals between the cities at `city_coords` and `neighbor_coords` (their top left tiles, with their sizes in tiles) in a savegame's region view, from the first city's side. A deal has the tile of the cell at each end of its connection, which may be any tile of a large city."""
 
+		return set(self.get_deal_amounts(region_view, city_coords, neighbor_coords, city_size, neighbor_size))
+
+
+	def get_deal_amounts(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> dict[int, int]:
+		"""The same deals as `get_deals_with`, with each one's amount (eg. MWh of power)."""
+
 		def in_city(x, z, coords, size):
 			return coords[0] <= x < coords[0] + size and coords[1] <= z < coords[1] + size
 
-		deals = set()
+		deals = {}
 		for deals_list in region_view["neighborDeals"] or []:
 			for deal in deals_list:
 				deal_type, other_x, other_z = struct.unpack_from("<Lii", deal, 2)
+				amount = struct.unpack_from("<i", deal, 14)[0]
 				flags, city_x, city_z = struct.unpack_from("<Lii", deal, 30)
 				if deal_type not in self.DEAL_TYPES or flags & self.DEAL_ENDED_FLAGS:
 					continue
 				if in_city(city_x, city_z, city_coords, city_size) and in_city(other_x, other_z, neighbor_coords, neighbor_size):
-					deals.add(deal_type)
+					deals[deal_type] = amount
 				elif in_city(city_x, city_z, neighbor_coords, neighbor_size) and in_city(other_x, other_z, city_coords, city_size):
-					deals.add(self.DEAL_OPPOSITES[deal_type])
+					deals[self.DEAL_OPPOSITES[deal_type]] = amount
 		return deals
 
 
@@ -5140,15 +5157,23 @@ class GameMonitor(th.Thread):
 
 		city_name = ""
 		mayor_name = ""
+		amounts = {}
 		try:
 			with SC4Savegame(neighbor_path, error_callback=None) as savegame:
 				city = savegame.get_SC4ReadRegionalCity()
 			city_name = city["cityName"]
 			mayor_name = city["mayorName"]
+			amounts = self.get_deal_amounts(city, city_coords, coords, city_size, neighbor_size)
 		except Exception as e:
 			show_error(e, no_ui=True)
 
-		added_text = " and ".join(self.DEAL_TYPES[deal_type][0] for deal_type in added)
+		added_texts = []
+		for deal_type in added:
+			if amounts.get(deal_type, 0) > 0:
+				added_texts.append(self.DEAL_AMOUNT_TEXTS[deal_type].format(amounts[deal_type]))
+			else:
+				added_texts.append(self.DEAL_TYPES[deal_type][0])
+		added_text = " and ".join(added_texts)
 		removed_text = " and ".join(self.DEAL_TYPES[deal_type][1] for deal_type in removed)
 
 		# Shown in game by the utilities advisor (or a notice like the game's own, with an older DLL), and in chat

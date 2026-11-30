@@ -3791,6 +3791,7 @@ class GameMonitor(th.Thread):
 		self.chat_messages = set()
 		self.chat_welcomed = False	# whether "You joined" and the message of the day were shown
 		self.chat_motd_last = False	# whether the last line in chat is the message of the day
+		self.welcome_message = None	# the game monitor's own welcome line, until the server's message of the day takes its place
 
 		# Start the event listener (listens for events on the server, eg. saves and chat messages)
 		self.event_listener = EventListener(self.server)
@@ -3863,9 +3864,10 @@ class GameMonitor(th.Thread):
 	def welcome(self):
 
 		if self.guest:
-			self.report_quietly("Welcome, you've joined as a guest.")
+			self.welcome_message = "Welcome, you've joined as a guest."
 		else:
-			self.report_quietly("Welcome, start a city and save to claim a tile.")
+			self.welcome_message = "Welcome, start a city and save to claim a tile."
+		self.report_quietly(self.welcome_message)
 		self.set_connected_state()
 
 		# Show server description in UI (only for the legacy status window)
@@ -4356,6 +4358,11 @@ class GameMonitor(th.Thread):
 				if self.overlay_ui is not None:
 					self.overlay_ui.show_message(motd)
 				self.bridge.notify(motd)
+
+				# The message of the day takes the place of the game monitor's own welcome line (the server's default is the same text),
+				# unless a save status replaced it already. Events are handled after `welcome()`, in the same thread, so it's always shown first
+				if self.ui is not None and self.ui.label['text'] == self.welcome_message:
+					self.report_quietly("")
 			if isinstance(self.ui, GameMonitorUI):
 				for line in lines:
 					self.ui.add_chat_info(line)

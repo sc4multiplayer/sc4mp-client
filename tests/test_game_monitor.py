@@ -94,5 +94,53 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(harness.md5(path), harness.md5(server_copy))
 
 
+class WelcomeTest(unittest.TestCase):
+	"""The game monitor's welcome line in its status line, and the server's message of the day (#432). No server is needed."""
+
+
+	def game_monitor(self, guest=False):
+		"""Returns only the game monitor's own state that welcoming the player uses, with a status line."""
+
+		game_monitor = types.SimpleNamespace(
+			guest=guest, ui=types.SimpleNamespace(label={'text': ""}), overlay_ui=None, server=types.SimpleNamespace(server_name="Test server"),
+			bridge=types.SimpleNamespace(status=lambda state: None, notify=lambda text, history=False: None),
+			chat_welcomed=False, chat_motd_last=False, welcome_message=None,
+		)
+		for name in ("welcome", "report_quietly", "set_connected_state", "show_chat_event"):
+			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
+		return game_monitor
+
+
+	def test_motd_replaces_the_welcome_line(self):
+
+		game_monitor = self.game_monitor()
+		game_monitor.welcome()
+		self.assertEqual(game_monitor.ui.label['text'], "Welcome, start a city and save to claim a tile.")
+
+		# The server's default message of the day is the same text, which is shown in chat
+		game_monitor.show_chat_event('welcome', {'event': 'welcome', 'server_name': "Test server", 'motd': "Welcome, start a city and save to claim a tile."})
+		self.assertEqual(game_monitor.ui.label['text'], "")
+
+
+	def test_welcome_line_without_motd(self):
+
+		for guest, line in ((False, "Welcome, start a city and save to claim a tile."), (True, "Welcome, you've joined as a guest.")):
+			with self.subTest(guest=guest):
+				game_monitor = self.game_monitor(guest)
+				game_monitor.welcome()
+				game_monitor.show_chat_event('welcome', {'event': 'welcome', 'server_name': "Test server", 'motd': "  "})
+				self.assertEqual(game_monitor.ui.label['text'], line)
+
+
+	def test_motd_keeps_a_save_status(self):
+
+		# The welcome event can arrive late (eg. the event listener connects after the player saved)
+		game_monitor = self.game_monitor()
+		game_monitor.welcome()
+		game_monitor.report_quietly("Saving... (10/20KB)")
+		game_monitor.show_chat_event('welcome', {'event': 'welcome', 'server_name': "Test server", 'motd': "Hello"})
+		self.assertEqual(game_monitor.ui.label['text'], "Saving... (10/20KB)")
+
+
 if __name__ == "__main__":
 	unittest.main()

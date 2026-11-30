@@ -51,7 +51,7 @@ class GameBridgeTest(launcher.LauncherTestCase):
 
 		try:
 			data = connection.recv(65536)
-		except ConnectionResetError:
+		except (ConnectionResetError, ConnectionAbortedError):	# Windows aborts the connection when lines were sent after the launcher closed it
 			data = b""
 		self.assertEqual(data, b"")
 

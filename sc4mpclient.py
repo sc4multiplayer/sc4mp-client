@@ -1296,6 +1296,25 @@ def prep_region_config(path):
 		raise ClientException(f"Failed to prepare region config at {path}.") from e
 
 
+def get_region_files(file_table: list) -> list:
+	"""Returns the entries of a regions file table (md5, size, relative path) that regions need: each region's `region.ini`, `config.bmp`, savegames and `_Database` folder. Anything else a server sends is skipped, with a line in the log."""
+
+	region_files = []
+
+	for entry in file_table:
+
+		parts = str(entry[2]).replace("\\", "/").split("/")
+
+		if len(parts) == 2 and (parts[1].lower() in ("region.ini", "config.bmp") or parts[1].lower().endswith(".sc4")):
+			region_files.append(entry)
+		elif len(parts) >= 3 and parts[1] == "_Database":
+			region_files.append(entry)
+		else:
+			print(f'- skipping "{entry[2]}", since it isn\'t a region file')
+
+	return region_files
+
+
 def get_offline_regions_path(server_id: str) -> Path:
 	"""Returns the path to the local copy of a server's regions (see `update_offline_regions`)."""
 	return Path(SC4MP_LAUNCHPATH) / "_Offline" / sanitize_directory_name(server_id)
@@ -1517,7 +1536,7 @@ def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
 			server.authenticate()
 
 		with server.socket() as s:
-			file_table = s.regions_table()
+			file_table = get_region_files(s.regions_table())
 
 		offline_path = get_offline_regions_path(server.server_id)
 		offline_regions_path = offline_path / "Regions"
@@ -3304,8 +3323,9 @@ class ServerLoader(th.Thread):
 				with self.server.socket() as s:
 					file_table = s.file_table(target)
 
-				# For the local copy of the regions (see `update_offline_regions`)
+				# Only the files regions need, which are also listed for the local copy of the regions (see `update_offline_regions`)
 				if target == "regions":
+					file_table = get_region_files(file_table)
 					self.regions_file_table = file_table
 
 				# Get total download size
@@ -5581,7 +5601,7 @@ class RegionsRefresher(th.Thread):
 
 				# Receive file table
 				with self.server.socket() as s:
-					file_table = s.regions_table()
+					file_table = get_region_files(s.regions_table())
 
 				# For the local copy of the regions (see `update_offline_regions`)
 				regions_file_table = file_table

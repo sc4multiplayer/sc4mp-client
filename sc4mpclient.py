@@ -1457,6 +1457,40 @@ def window_open(image_name):
 
 # Objects
 
+class DownloadCache:
+	"""The launcher's cache of downloaded files (`_Cache`) during one download. It's measured and listed once, rather than before every file, since it can hold thousands of files."""
+
+
+	def __init__(self):
+
+		self.directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+		self.size = directory_size(self.directory)
+		self.entries = list(self.directory.iterdir())
+
+
+	def make_room(self, path: Path, filesize: int) -> None:
+		"""Deletes the cache file at `path` if there is one, then random cache files until a new one of `filesize` fits (random, so the cache still gets used when the servers a player joins don't all fit in it)."""
+
+		if path.exists():
+			self.size -= path.stat().st_size
+		path.unlink(missing_ok=True)
+
+		while self.size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize and self.entries:
+			random_cache = random.choice(self.entries)
+			self.entries.remove(random_cache)
+			if random_cache.exists():	# eg. deleted above, to be downloaded again
+				self.size -= random_cache.stat().st_size
+				random_cache.unlink()
+		self.size += filesize
+
+
+	def add(self, path: Path) -> None:
+		"""Caches a downloaded file from its `.tmp`, once its checksum has been verified."""
+
+		path.with_name(path.name + ".tmp").replace(path)
+		self.entries.append(path)
+
+
 class Server:
 	"""An interface for interaction with a server."""
 
@@ -3103,10 +3137,7 @@ class ServerLoader(th.Thread):
 				old_eta = None
 				old_eta_display_time = download_start_time + 2
 
-				# Measure the cache once, rather than before every file, since it can hold thousands of files
-				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
-				cache_size = directory_size(cache_directory)
-				cache_entries = list(cache_directory.iterdir())	# also listed once, for evicting files
+				download_cache = DownloadCache()
 
 				# Receive files
 				with self.server.socket() as s:
@@ -3142,19 +3173,8 @@ class ServerLoader(th.Thread):
 						# Delete the destination file if it exists
 						d.unlink(missing_ok=True)
 
-						# Delete the cache file if it exists
-						if t.exists():
-							cache_size -= t.stat().st_size
-						t.unlink(missing_ok=True)
-
-						# Delete random cache files if cache too large to accomadate the new cache file (random, so the cache still gets used when the servers a player joins don't all fit in it)
-						while cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize and cache_entries:
-							random_cache = random.choice(cache_entries)
-							cache_entries.remove(random_cache)
-							if random_cache.exists():	# eg. deleted above, to be downloaded again
-								cache_size -= random_cache.stat().st_size
-								random_cache.unlink()
-						cache_size += filesize
+						# Delete the cache file if it exists, and make room for the new one
+						download_cache.make_room(t, filesize)
 
 						# Receive the file. Write to both the destination and cache
 						filesize_read = 0
@@ -3188,8 +3208,7 @@ class ServerLoader(th.Thread):
 												self.ui.duration_label["text"] = f"{minutes}:{seconds:0>{2}}"
 									except ZeroDivisionError as e:
 										show_error(e, no_ui=True) # Lazy solution
-						t.with_name(t.name + ".tmp").replace(t)	# only cache the file once its checksum has been verified
-						cache_entries.append(t)
+						download_cache.add(t)
 
 				self.report_progress(f"Synchronizing {target}... (100%)", 100, 100)
 
@@ -5323,10 +5342,7 @@ class RegionsRefresher(th.Thread):
 				file_table = ft
 
 
-				# Measure the cache once, rather than before every file, since it can hold thousands of files
-				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
-				cache_size = directory_size(cache_directory)
-				cache_entries = list(cache_directory.iterdir())	# also listed once, for evicting files
+				download_cache = DownloadCache()
 
 				# Receive files
 				with self.server.socket() as s:
@@ -5361,19 +5377,8 @@ class RegionsRefresher(th.Thread):
 						# Delete the destination file if it exists
 						d.unlink(missing_ok=True)
 
-						# Delete the cache file if it exists
-						if t.exists():
-							cache_size -= t.stat().st_size
-						t.unlink(missing_ok=True)
-
-						# Delete random cache files if cache too large to accomadate the new cache file (random, so the cache still gets used when the servers a player joins don't all fit in it)
-						while cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize and cache_entries:
-							random_cache = random.choice(cache_entries)
-							cache_entries.remove(random_cache)
-							if random_cache.exists():	# eg. deleted above, to be downloaded again
-								cache_size -= random_cache.stat().st_size
-								random_cache.unlink()
-						cache_size += filesize
+						# Delete the cache file if it exists, and make room for the new one
+						download_cache.make_room(t, filesize)
 
 						# Receive the file. Write to both the destination and cache
 						filesize_read = 0
@@ -5388,8 +5393,7 @@ class RegionsRefresher(th.Thread):
 								percent = math.floor(100 * (size_downloaded / (size + 1)))
 								if percent > old_percent:
 									self.report_progress(f"Refreshing regions... ({percent}%)", percent, 100)
-						t.with_name(t.name + ".tmp").replace(t)	# only cache the file once its checksum has been verified
-						cache_entries.append(t)
+						download_cache.add(t)
 
 				self.report_progress("Refreshing regions... (100%)", 100, 100)
 

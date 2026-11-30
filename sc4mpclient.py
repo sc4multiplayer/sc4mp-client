@@ -4816,8 +4816,8 @@ class GameMonitor(th.Thread):
 	# The connection types that are networks SC4 builds at the border, as the server's sync reads them (not ferries)
 	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "street", 11: "monorail", 12: "ground highway"}
 
-	# The advisor who tells the player about a new connection in game, by type (the transportation advisor for the rest)
-	CONNECTION_ADVISORS = {4: "power", 5: "water"}
+	# The advice that tells the player about a new connection in game, by type: the transportation advisor's for each kind of network, and the utilities advisor's for power and water (the transportation advisor's general one for the rest)
+	CONNECTION_ADVISORS = {1: "rail", 2: "road", 3: "highway", 4: "power", 5: "water", 6: "subway", 7: "rail", 8: "road", 10: "road", 11: "monorail", 12: "highway"}
 
 
 	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
@@ -5908,7 +5908,7 @@ class GameBridge(th.Thread):
 
 
 	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int, loaded: bool = False) -> None:
-		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them. Then the `advisor` ("transportation", "power" or "water") tells the player that `mayor` of `city` built `networks` (eg. "a road"), with a link to the open city's cell `cell_x`, `cell_z`, where one of them comes in. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. It's sent once per advisor, with `text` only the first time. With `loaded`, the city was loaded with them, so they're already built and only the advisor speaks."""
+		"""Tells the game that the savegame of the open city's neighbour at `coords` was replaced with new connections to it, so the SC4MP DLL builds the open city's end of them. Then the `advisor`'s advice ("road", "highway", "rail", "subway", "monorail", "power", "water", or "transportation" for other networks) tells the player that `mayor` of `city` built `networks` (eg. "a road"), with a link to the open city's cell `cell_x`, `cell_z`, where one of them comes in. `text` goes in chat, and in a notice (`title` and `text`) if the advisor can't say it. It's sent once per advisor, with `text` only the first time. With `loaded`, the city was loaded with them, so they're already built and only the advisor speaks."""
 
 		if not self.open_city_path:
 			return

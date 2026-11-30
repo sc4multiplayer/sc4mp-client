@@ -82,6 +82,26 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertIsNotNone(self.dll.wait_for("neighbor_meltdown", mayor="Dora", city="Fallout"), self.dll.messages)
 
 
+	def test_disaster_elsewhere_brings_the_advisor(self):
+
+		if not self.meltdowns_supported():
+			self.skipTest("The server doesn't relay in-game events.")
+
+		savegame = harness.make_savegame(self.server.savegame_path(20, 16), self.temporary_directory() / "city.sc4", city="Twisterton", mayor="Eve", date=2)
+		self.assertEqual(self.server.push("eve", [savegame]), "ok")
+
+		# Only for a city open in the same region
+		self.dll.send(type="city_loaded", name="Homeville", path=str(launcher.local_savegame_path(0, 20)))
+		try:
+			with self.server.connect("eve") as s:
+				s.game_event("disaster_tornado", "Twisterton")
+		except RefusedException:
+			self.skipTest("The server doesn't relay disasters.")
+
+		# The DLL brings up the safety advisor
+		self.assertIsNotNone(self.dll.wait_for("neighbor_disaster", mayor="Eve", city="Twisterton", disaster="tornado", text="a tornado"), self.dll.messages)
+
+
 	def test_other_players_city_is_downloaded(self):
 
 		path = launcher.local_savegame_path(12, 12)

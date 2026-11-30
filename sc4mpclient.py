@@ -3756,8 +3756,8 @@ class GameMonitor(th.Thread):
 		# Deals added to the open city live, by its savegame and the neighbour's tile, as types from its side
 		self.live_deals: dict[tuple, set[int]] = {}
 
-		# The region view of each city the player pushed or loaded last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about
-		self.own_city_views: dict[tuple, dict] = {}
+		# The region view of each city the player pushed or loaded last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about. Their deals are kept between launches (see `load_own_city_deals`)
+		self.own_city_views: dict[tuple, dict] = self.load_own_city_deals()
 
 		# Ping
 		self.ping = None
@@ -5271,6 +5271,7 @@ class GameMonitor(th.Thread):
 			key = (region_path.name.lower(), city_coords)
 			own_city = self.own_city_views.get(key, open_city)
 			self.own_city_views[key] = open_city
+			self.save_own_city_deals()
 
 			# The connections neighbours made to the city, which wait for it in its savegame until SC4 builds them when it loads it: the last change at each cell, if it's an addition
 			changes = {}
@@ -5323,6 +5324,37 @@ class GameMonitor(th.Thread):
 				self.own_city_views[(city_path.parent.name.lower(), (city["tileXLocation"], city["tileYLocation"]))] = city
 			except Exception as e:
 				show_error(e, no_ui=True)
+		self.save_own_city_deals()
+
+
+	def load_own_city_deals(self) -> dict[tuple, dict]:
+		"""The deals of the player's own cities on this server as they last pushed or loaded them (see `own_city_views`), as region views with only their deals. They're kept between launches, so a deal a neighbour made while the launcher was closed is still news when the player loads the city."""
+
+		views = {}
+		try:
+			cities = load_json(Path(SC4MP_LAUNCHPATH) / "_Database" / "own_city_deals.json").get(self.server.server_id, {})
+			for key, deals_lists in cities.items():
+				region, x, z = key.rsplit("/", 2)
+				views[(region, (int(x), int(z)))] = {"neighborDeals": [[bytes.fromhex(deal) for deal in deals_list] for deals_list in deals_lists]}
+		except Exception as e:
+			show_error(f"Unable to load the deals of your cities.\n\n{e}", no_ui=True)
+		return views
+
+
+	def save_own_city_deals(self) -> None:
+		"""Keeps the deals of `own_city_views` for the next launch (see `load_own_city_deals`)."""
+
+		try:
+			path = Path(SC4MP_LAUNCHPATH) / "_Database" / "own_city_deals.json"
+			data = load_json(path)
+			cities = {}
+			for (region, coords), view in self.own_city_views.items():
+				if view["neighborDeals"] is not None:
+					cities[f"{region}/{coords[0]}/{coords[1]}"] = [[deal.hex() for deal in deals_list] for deals_list in view["neighborDeals"]]
+			data[self.server.server_id] = cities
+			update_json(path, data)
+		except Exception as e:
+			show_error(f"Unable to save the deals of your cities.\n\n{e}", no_ui=True)
 
 
 	def get_city_key(self, city_path: Path):

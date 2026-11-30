@@ -2,8 +2,11 @@
 open city, and which savegame the open city's next push started from. These don't need a server or the game."""
 
 import struct
+import tempfile
 import types
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import launcher
 
@@ -23,8 +26,9 @@ def deal(deal_type, other_tile, city_tile, flags=2):
 def game_monitor(**attributes):
 	"""Only the game monitor's own state and methods these tests use, so no game monitor has to run."""
 
+	attributes.setdefault("server", types.SimpleNamespace(server_id="test-server"))
 	monitor = types.SimpleNamespace(DEAL_TYPES=GameMonitor.DEAL_TYPES, DEAL_OPPOSITES=GameMonitor.DEAL_OPPOSITES, DEAL_ENDED_FLAGS=GameMonitor.DEAL_ENDED_FLAGS, **attributes)
-	for name in ("get_deals_with", "get_deal_amounts", "remember_own_cities", "confirm_synced", "start_saving"):
+	for name in ("get_deals_with", "get_deal_amounts", "remember_own_cities", "load_own_city_deals", "save_own_city_deals", "confirm_synced", "start_saving"):
 		setattr(monitor, name, types.MethodType(getattr(GameMonitor, name), monitor))
 	return monitor
 
@@ -85,9 +89,28 @@ class OwnDealsTest(unittest.TestCase):
 		later, so it isn't remembered apart once the city is pushed."""
 
 		monitor = game_monitor(live_deals={("C:\\Regions\\Plains\\City - City A.sc4", (20, 16)): {SELL_POWER}}, own_city_views={})
-		monitor.remember_own_cities([])
+		with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory):
+			(Path(directory) / "_Database").mkdir()
+			monitor.remember_own_cities([])
 
 		self.assertEqual(monitor.live_deals, {})
+
+
+	def test_deals_are_kept_between_launches(self):
+		"""The deals of the player's own cities as they last pushed or loaded them are still known the next time the launcher starts, so
+		a deal a neighbour made while it was closed is news when the player loads the city (sc4multiplayer/sc4mp-dll#64)."""
+
+		views = {("plains", (20, 16)): {"neighborDeals": [[deal(SELL_POWER, (24, 16), (20, 16))]], "citySizeX": 4}}
+		with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory):
+			(Path(directory) / "_Database").mkdir()
+			game_monitor(own_city_views=views).save_own_city_deals()
+			game_monitor(own_city_views={}, server=types.SimpleNamespace(server_id="other-server")).save_own_city_deals()
+
+			loaded = game_monitor().load_own_city_deals()
+			other = game_monitor(server=types.SimpleNamespace(server_id="other-server")).load_own_city_deals()
+
+		self.assertEqual(loaded, {("plains", (20, 16)): {"neighborDeals": [[deal(SELL_POWER, (24, 16), (20, 16))]]}})
+		self.assertEqual(other, {})	# each server's cities are its own
 
 
 class SyncedCopyTest(unittest.TestCase):

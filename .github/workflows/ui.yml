@@ -1,0 +1,43 @@
+name: UI
+
+# Build the UI .dat files from their sources in ui (see tools/make-ui-dat.py) whenever either changes, and fail if the committed ones are out of date.
+# The launcher uses the committed .dat files, so they're checked rather than uploaded: a pull request that changes the UI shows both.
+on:
+  pull_request:
+    paths:
+      - "ui/**"
+      - "tools/make-ui-dat.py"
+      - "resources/*.dat"
+      - ".github/workflows/ui.yml"
+  push:
+    branches: [main, feature]
+    paths:
+      - "ui/**"
+      - "tools/make-ui-dat.py"
+      - "resources/*.dat"
+      - ".github/workflows/ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Python version the launcher is written for (see CONTRIBUTING.md)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      - name: Build the UI
+        run: python tools/make-ui-dat.py
+
+      - name: Check the committed .dat files are up to date
+        run: |
+          if ! git diff --exit-code --stat -- resources; then
+            echo "::error::The .dat files in resources don't match their sources in ui. Run python tools/make-ui-dat.py and commit them."
+            exit 1
+          fi

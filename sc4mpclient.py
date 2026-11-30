@@ -4532,7 +4532,7 @@ class GameMonitor(th.Thread):
 			self.overlay_ui.show_message(f"{name}: {message}")
 		# The name's color is picked from the name as the Chat tab gets it (with characters Tk can't show replaced), so it's the same in both
 		color = GameMonitorUI.CHAT_NAME_COLORS[chat_name_color(tk_safe(name), user_id)]
-		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id))
+		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id), time=timestamp)
 
 
 	# The disasters the SC4MP DLL reports, and how the advisor names them ("hit by a tornado")
@@ -6175,8 +6175,8 @@ class GameBridge(th.Thread):
 		self.send({'type': 'neighbor_meltdown', 'mayor': mayor, 'city': city})
 
 
-	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:
-		"""Sends a chat message or save result to the game, and keeps it to send again when the game connects. A save result can have a `color` (see `RESULT_COLORS`), which the game shows it in. `history` marks old lines (eg. chat from before the player joined), which the game doesn't count as new. Chat comes with the player's `name`, which starts `text`, and its `color` in the Chat tab (eg. "#2e7d32"), so the game shows the name in the same color. `own` marks the player's own messages (sent as `self`), whose name the game follows with "(You)"."""
+	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False, time: Optional[float] = None) -> None:
+		"""Sends a chat message or save result to the game, and keeps it to send again when the game connects. A save result can have a `color` (see `RESULT_COLORS`), which the game shows it in. `history` marks old lines (eg. chat from before the player joined), which the game doesn't count as new. Chat comes with the player's `name`, which starts `text`, and its `color` in the Chat tab (eg. "#2e7d32"), so the game shows the name in the same color. `own` marks the player's own messages (sent as `self`), whose name the game follows with "(You)". `time` is when a chat message was sent (seconds since the epoch), so the game shows which day it's from."""
 
 		message = {'type': 'notify', 'text': text}
 		if name is not None:
@@ -6185,6 +6185,8 @@ class GameBridge(th.Thread):
 			message['color'] = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
 		if own:
 			message['self'] = True
+		if time is not None:
+			message['time'] = int(time)
 
 		with self._send_lock:
 			self.recent.append(message)

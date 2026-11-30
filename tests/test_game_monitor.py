@@ -1,6 +1,7 @@
 """The game monitor, which runs while the player is in the game: it pushes the cities they save and downloads the ones other players save."""
 
 import shutil
+import time
 import types
 import unittest
 
@@ -131,6 +132,18 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# The DLL brings up the safety advisor
 		self.assertIsNotNone(self.dll.wait_for("neighbor_disaster", mayor="Eve", city="Twisterton", disaster="tornado", text="a tornado"), self.dll.messages)
+
+
+	def test_chat_reaches_the_game_with_its_time(self):
+
+		before = time.time()
+		self.server.chat("gina", "Hello from Gina")
+
+		# The game gets when it was sent, for its chat panel's day dividers
+		message = self.dll.wait_for("notify", text_start="Defacto: Hello from Gina")
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertGreaterEqual(message["time"], int(before) - 1)
+		self.assertLessEqual(message["time"], time.time() + 1)
 
 
 	def test_other_players_city_is_downloaded(self):

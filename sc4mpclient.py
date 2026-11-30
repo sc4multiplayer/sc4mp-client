@@ -158,6 +158,10 @@ SC4MP_RISKY_FILE_EXTENSIONS = [".bat", ".bin", ".cmd", ".com", ".cpl", ".dll",
 
 SC4MP_URL_PREFIX = "sc4mp://"
 
+SC4MP_IDENTITIES_FORMAT = "SC4MP identities"	# what an identities file says it is (see `export_identities`)
+SC4MP_IDENTITIES_FORMAT_VERSION = 1	# of the file's layout, raised when it changes in a way older launchers can't read
+SC4MP_IDENTITIES_WARNING = "Anyone with this file can log in as you and change your cities on these servers. Keep it private, like a password, and don't share it with anyone."
+
 SC4MP_OFFLINE_REGIONS_FREE_SPACE = 500000000	# bytes of disk space to leave free when saving copies of regions
 
 SC4MP_SERVERS_DOMAIN = "servers.sc4mp.org"
@@ -723,6 +727,95 @@ def load_database():
 	global sc4mp_servers_database
 	sc4mp_servers_database = DatabaseManager(Path(SC4MP_LAUNCHPATH) / "_Database" / "servers.json")
 	sc4mp_servers_database.start()
+
+
+def export_identities(path: Path, database=None) -> int:
+	"""Writes the player's identities (the user ID and token of each server they joined, which `Server.authenticate` keeps in the servers database) to a file, to import them in another launcher (see `import_identities`). Saved passwords, allowed files and stats aren't exported. Returns how many identities were written."""
+
+	if database is None:
+		database = sc4mp_servers_database
+
+	identities = []
+	for server_id, entry in database.items():
+		if entry.get("user_id") is None:
+			continue
+		identities.append({
+			"server_id": server_id,
+			"host": entry.get("host"),
+			"port": entry.get("port"),
+			"server_name": entry.get("server_name"),
+			"user_id": entry["user_id"],
+			"token": entry.get("token"),
+		})
+
+	update_json(path, {
+		"format": SC4MP_IDENTITIES_FORMAT,
+		"version": SC4MP_IDENTITIES_FORMAT_VERSION,
+		"warning": SC4MP_IDENTITIES_WARNING,
+		"identities": identities,
+	})
+
+	return len(identities)
+
+
+def load_identities(path: Path) -> list:
+	"""Returns the identities in a file written by `export_identities`. Raises `ClientException` if it isn't one, or is from a newer launcher."""
+
+	try:
+		with open(path, "r") as file:
+			data = json.load(file)
+	except (OSError, ValueError) as e:
+		raise ClientException(f"Unable to read \"{path}\".\n\n{e}") from e
+
+	if not isinstance(data, dict) or data.get("format") != SC4MP_IDENTITIES_FORMAT:
+		raise ClientException(f"\"{path}\" isn't an identities file.")
+	if not isinstance(data.get("version"), int) or data["version"] > SC4MP_IDENTITIES_FORMAT_VERSION:
+		raise ClientException(f"\"{path}\" was exported by a newer launcher. Update the launcher to import it.")
+
+	identities = data.get("identities")
+	if not isinstance(identities, list):
+		raise ClientException(f"\"{path}\" isn't an identities file.")
+	for identity in identities:
+		if not isinstance(identity, dict) or not isinstance(identity.get("server_id"), str) or not isinstance(identity.get("user_id"), str) or not isinstance(identity.get("host"), str) or not isinstance(identity.get("port"), int):
+			raise ClientException(f"\"{path}\" has an identity that's missing its server or user ID.")
+
+	return identities
+
+
+def import_identities(identities: list, replace, database=None) -> tuple:
+	"""Adds identities from `load_identities` to the servers database. For a server the player already has another identity on, `replace(identity, entry)` is called, and the identity is only replaced if it returns `True`, since the cities claimed with the replaced one are lost. If the player has the same user ID already, the identity is kept as it is (its token is the one from their last login here). Returns how many identities were added, replaced and kept."""
+
+	if database is None:
+		database = sc4mp_servers_database
+
+	added = 0
+	replaced = 0
+	kept = 0
+
+	for identity in identities:
+		server_id = identity["server_id"]
+		entry = database.get(server_id)
+		if entry is None:
+			entry = {}
+		if entry.get("user_id") is None:
+			entry.setdefault("host", identity["host"])
+			entry.setdefault("port", identity["port"])
+			entry.setdefault("server_name", identity.get("server_name"))
+			entry["user_id"] = identity["user_id"]
+			entry["token"] = identity.get("token")
+			database[server_id] = entry
+			added += 1
+		elif entry["user_id"] == identity["user_id"]:
+			kept += 1
+		elif replace(identity, entry):
+			entry["user_id"] = identity["user_id"]
+			entry["token"] = identity.get("token")
+			database[server_id] = entry
+			replaced += 1
+		else:
+			kept += 1
+
+	return added, replaced, kept
 
 
 def get_sc4_path() -> Optional[Path]:
@@ -5850,6 +5943,9 @@ class UI(tk.Tk):
 		settings_submenu.add_command(label="SC4...", accelerator="F7", command=self.SC4_settings)
 		launcher.add_cascade(label="Settings", menu=settings_submenu)
 		launcher.add_separator()
+		launcher.add_command(label="Export identities...", command=self.export_identities)
+		launcher.add_command(label="Import identities...", command=self.import_identities)
+		launcher.add_separator()
 		launcher.add_command(label="Updates...", command=lambda:webbrowser.open_new_tab(SC4MP_RELEASES_URL))
 		launcher.add_separator()
 		launcher.add_command(label="Exit", command=self.quit)
@@ -5936,6 +6032,59 @@ class UI(tk.Tk):
 
 		print('"SC4 settings..."')
 		SC4SettingsUI()
+
+
+	def export_identities(self):
+
+		print('"Export identities..."')
+
+		if not messagebox.askokcancel(title=SC4MP_TITLE, message=f"Export your identities on the servers you've joined to a file, to import them in another launcher?\n\n{SC4MP_IDENTITIES_WARNING}", icon="warning", parent=self):
+			return
+
+		path = filedialog.asksaveasfilename(parent=self, title="Export identities", initialfile="sc4mp-identities.json", defaultextension=".json", filetypes=[("SC4MP identities", "*.json")])
+		if len(path) < 1:
+			return
+
+		try:
+			count = export_identities(Path(path))
+		except Exception as e:
+			show_error(f"Unable to export identities.\n\n{e}")
+			return
+
+		messagebox.showinfo(title=SC4MP_TITLE, message=f"Identities exported: {count}\n\n{SC4MP_IDENTITIES_WARNING}", parent=self)
+
+
+	def import_identities(self):
+
+		print('"Import identities..."')
+
+		path = filedialog.askopenfilename(parent=self, title="Import identities", filetypes=[("SC4MP identities", "*.json")])
+		if len(path) < 1:
+			return
+
+		try:
+			identities = load_identities(Path(path))
+		except ClientException as e:
+			show_error(e)
+			return
+
+		if not messagebox.askokcancel(title=SC4MP_TITLE, message=f"Import the identities in \"{path}\" ({len(identities)} servers)?\n\nOnly import a file you exported yourself. {SC4MP_IDENTITIES_WARNING}", icon="warning", parent=self):
+			return
+
+		def replace(identity, entry):
+			name = entry.get("server_name")
+			if name is None:
+				name = identity.get("server_name")
+			if name is None:
+				name = "a server"
+			return messagebox.askyesno(title=SC4MP_TITLE, message=f"You already have another identity on {name} ({identity['host']}:{identity['port']}).\n\nReplace it with the one in the file? You'll lose access to the cities you claimed with the one you have now.", icon="warning", default=messagebox.NO, parent=self)
+
+		added, replaced, kept = import_identities(identities, replace)
+
+		messagebox.showinfo(title=SC4MP_TITLE, message=f"Identities added: {added}\nReplaced: {replaced}\nKept as they were: {kept}", parent=self)
+
+		if added > 0 or replaced > 0:
+			self.refresh()
 
 
 	def host(self):

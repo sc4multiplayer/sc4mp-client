@@ -146,7 +146,7 @@ class IdentitiesMenuTest(unittest.TestCase):
 		sc4mpclient.messagebox.askokcancel.return_value = True
 		sc4mpclient.filedialog.asksaveasfilename.return_value = str(self.path)
 
-		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", {"server-a": server_entry("alice-a")}):
+		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", {"server-a": server_entry("alice-a")}, create=True):
 			sc4mpclient.UI.export_identities(self.window)
 
 		self.assertIn("log in as you", sc4mpclient.messagebox.askokcancel.call_args.kwargs["message"])
@@ -158,7 +158,7 @@ class IdentitiesMenuTest(unittest.TestCase):
 
 		sc4mpclient.messagebox.askokcancel.return_value = False
 
-		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", {"server-a": server_entry("alice-a")}):
+		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", {"server-a": server_entry("alice-a")}, create=True):
 			sc4mpclient.UI.export_identities(self.window)
 
 		sc4mpclient.filedialog.asksaveasfilename.assert_not_called()
@@ -173,7 +173,7 @@ class IdentitiesMenuTest(unittest.TestCase):
 		sc4mpclient.messagebox.askyesno.return_value = False
 		database = {"server-a": server_entry("player-a")}
 
-		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", database):
+		with mock.patch.object(sc4mpclient, "sc4mp_servers_database", database, create=True):
 			sc4mpclient.UI.import_identities(self.window)
 
 		self.assertIn("log in as you", sc4mpclient.messagebox.askokcancel.call_args.kwargs["message"])
@@ -194,7 +194,7 @@ class MoveIdentityTest(launcher.LauncherTestCase):
 		path = directory / "identities.json"
 
 		def join(database):
-			with mock.patch.object(sc4mpclient, "sc4mp_servers_database", database):
+			with mock.patch.object(sc4mpclient, "sc4mp_servers_database", database, create=True):
 				server = sc4mpclient.Server(harness.HOST, self.server.port)
 				server.fetch()
 				server.authenticate()

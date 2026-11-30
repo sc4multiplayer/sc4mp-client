@@ -114,6 +114,9 @@ SC4MP_CONFIG_DEFAULTS = [
 		("sync_simcity_4_cfg", True),
 		("auto_refresh", True),
 
+		("autosave", True),
+		("autosave_interval", 15),	# minutes
+
 	]),
 	("STORAGE", [
 
@@ -5427,6 +5430,11 @@ class GameMonitor(th.Thread):
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)
+
+				# The open city is the player's now (eg. one they took over), so it's autosaved from now on
+				saved_path = self.bridge.saved_path
+				if saved_path and PureWindowsPath(saved_path).name.lower() in [path.name.lower() for path in save_city_paths]:
+					self.bridge.autosave(saved_path)
 			else:
 				self.report(self.PREFIX + "[WARNING] ", f"Save push failed! {response}", color="red")
 				self.set_overlay_state("not-saved")
@@ -5826,6 +5834,7 @@ class GameBridge(th.Thread):
 			print(f'- the player established the city "{name}"')
 			self.city = name
 			self.game_monitor.show_city(name)
+			self.claim_established(text('path'), name)
 
 		elif message_type == 'city_exited':
 			print(f'- the game is exiting the city "{name}"')
@@ -5946,9 +5955,56 @@ class GameBridge(th.Thread):
 			if owner is None:
 				if self.game_monitor.is_takeover(entry):
 					self.take_over(path, name, entry["mayor_name"])
+					self.ask_to_claim(path, name, entry)
+				elif entry and self.game_monitor.is_own(entry.get("owner")):
+					self.autosave(path)	# the player's own city
 				return
 			print(f'- "{name}" belongs to {owner}, warning the player')
 			self.send({'type': 'guard', 'owner': owner, 'city': name, 'path': path})	# only the warning, not a line in chat too
+
+		th.Thread(target=check, daemon=True).start()
+
+
+	def autosave(self, path: str, now: bool = False) -> None:
+		"""Has the DLL save the open city (saved at `path`), which is the player's, every so often without the save dialog, if the player wants it to (see the `autosave` setting), and right away with `now`. The saves are pushed like any other."""
+
+		if not path or not sc4mp_config["GENERAL"]["autosave"] or self.game_monitor.guest:
+			return
+		print(f'- autosaving "{PureWindowsPath(path).name}" every {sc4mp_config["GENERAL"]["autosave_interval"]} minutes')
+		self.send({'type': 'autosave', 'path': path, 'minutes': max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1), 'now': now})
+
+
+	def ask_to_claim(self, path: str, name: str, entry: dict) -> None:
+		"""Has the DLL ask the player whether to claim the city they opened (saved at `path`), which another mayor founded (its `entry` in the region's database) and whose claim expired or who never claimed it. If they do, the DLL saves it right away, so it's claimed without saving by hand, and then autosaves it (see `autosave`)."""
+
+		if entry.get("owner") is None:
+			text = f"{name} isn't claimed by anyone."
+		else:
+			text = f"Mayor {entry['mayor_name']}'s claim on {name} has expired."
+		text += " Claim it to make it yours."
+		minutes = 0
+		if sc4mp_config["GENERAL"]["autosave"]:
+			minutes = max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1)
+
+		print(f'- asking the player whether to claim "{name}"')
+		self.send({'type': 'claim_prompt', 'path': path, 'title': "Abandoned city", 'text': text, 'minutes': minutes})
+
+
+	def claim_established(self, path: str, name: str) -> None:
+		"""Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then autosaves it (see `autosave`). Not one another mayor has claimed. Checked in the background, since it asks the server."""
+
+		if not path:
+			return	# an older DLL, which doesn't send the savegame's path
+
+		def check():
+			try:
+				entry = self.game_monitor.get_city_entry(path)
+				owner = self.game_monitor.get_tile_owner(entry)
+			except Exception as e:
+				show_error(f"Unable to check who owns the city the player established.\n\n{e}", no_ui=True)
+				return
+			if owner is None:
+				self.autosave(path, now=True)
 
 		th.Thread(target=check, daemon=True).start()
 
@@ -6617,8 +6673,8 @@ class GeneralSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 425)
-		self.minsize(450, 425)
+		self.maxsize(450, 510)
+		self.minsize(450, 510)
 		self.grid()
 		center_window(self)
 
@@ -6671,6 +6727,26 @@ class GeneralSettingsUI(tk.Toplevel):
 		self.ui_frame.checkbutton = ttk.Checkbutton(self.ui_frame, text="Use loading background", onvalue=True, offvalue=False, variable=self.ui_frame.checkbutton_variable)
 		self.ui_frame.checkbutton.grid(row=2, column=0, columnspan=1, padx=10, pady=(5,10), sticky="w")
 		self.config_update.append((self.ui_frame.checkbutton_variable, "use_fullscreen_background"))
+
+		# Autosave frame
+		self.autosave_frame = tk.LabelFrame(self, text="Autosave")
+		self.autosave_frame.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Autosave checkbutton
+		self.autosave_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["autosave"])
+		self.autosave_frame.checkbutton = ttk.Checkbutton(self.autosave_frame, text="Autosave my cities every", onvalue=True, offvalue=False, variable=self.autosave_frame.checkbutton_variable)
+		self.autosave_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=(10,5), pady=10, sticky="w")
+		self.config_update.append((self.autosave_frame.checkbutton_variable, "autosave"))
+
+		# Autosave interval spinbox
+		self.autosave_frame.spinbox = ttk.Spinbox(self.autosave_frame, from_=1, to=120, width=5)
+		self.autosave_frame.spinbox.set(sc4mp_config["GENERAL"]["autosave_interval"])
+		self.autosave_frame.spinbox.grid(row=0, column=1, columnspan=1, padx=0, pady=10, sticky="w")
+		self.config_update.append((self.autosave_frame.spinbox, "autosave_interval"))
+
+		# Autosave label
+		self.autosave_frame.label = ttk.Label(self.autosave_frame, text="minutes")
+		self.autosave_frame.label.grid(row=0, column=2, columnspan=1, padx=(5,10), pady=10, sticky="w")
 
 		# Mayors online cutoff label
 		#self.ui_frame.mayors_online_cutoff_label = tk.Label(self.ui_frame, text="Show mayors online in the past")

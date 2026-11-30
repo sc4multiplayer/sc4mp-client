@@ -20,7 +20,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		cls.joined_server = cls.join()
 		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
 
-		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port, cls.game.bridge_token)
 		cls.addClassCleanup(cls.dll.close)
 
 

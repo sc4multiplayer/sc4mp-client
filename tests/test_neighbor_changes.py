@@ -24,7 +24,7 @@ def game_monitor(**attributes):
 	"""Only the game monitor's own state and methods these tests use, so no game monitor has to run."""
 
 	monitor = types.SimpleNamespace(DEAL_TYPES=GameMonitor.DEAL_TYPES, DEAL_OPPOSITES=GameMonitor.DEAL_OPPOSITES, DEAL_ENDED_FLAGS=GameMonitor.DEAL_ENDED_FLAGS, **attributes)
-	for name in ("get_deals_with", "get_deal_amounts", "remember_own_cities", "confirm_synced", "start_saving"):
+	for name in ("get_deals_with", "get_deal_amounts", "get_deal_terms", "remember_own_cities", "confirm_synced", "start_saving"):
 		setattr(monitor, name, types.MethodType(getattr(GameMonitor, name), monitor))
 	return monitor
 
@@ -68,6 +68,9 @@ class DealsWithTest(unittest.TestCase):
 		monitor = game_monitor()
 		self.assertEqual(monitor.get_deal_amounts(bravo, (20, 20), (20, 16), 4, 4), {SELL_POWER: 1000})
 		self.assertEqual(GameMonitor.DEAL_AMOUNT_TEXTS[SELL_POWER].format(1000), "buy 1,000 MWh of power from us")
+
+		# And its monthly price in simoleons
+		self.assertEqual(monitor.get_deal_terms(bravo, (20, 20), (20, 16), 4, 4), {SELL_POWER: (1000, 151)})
 
 
 	def test_ended_deals_dont_count(self):

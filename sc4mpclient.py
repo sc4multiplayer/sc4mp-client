@@ -4586,6 +4586,23 @@ class GameMonitor(th.Thread):
 		return databases
 
 
+	def is_claim_limit_reached(self, path: str, entry: dict | None) -> bool:
+		"""Whether the player already has as many cities as the server allows in the region of the city saved at `path` (its `entry` in the region's database), so a city they found or take over there won't be saved. By the same rule as the server's: the player's claims in the region, not counting this tile if it's theirs."""
+
+		max_region_claims = getattr(self.server, "max_region_claims", None)
+		if max_region_claims is None:
+			return False
+		if entry and self.is_own(entry.get("owner")):
+			return False
+
+		region = PureWindowsPath(path).parent.name
+		if region not in [region_path.name for region_path in self.server.regions]:
+			return False
+
+		claims = [other for other in self.get_region_database(region).values() if other is not None and self.is_own(other.get("owner"))]
+		return len(claims) >= max_region_claims
+
+
 	def get_region_database(self, region: str) -> dict:
 		"""Returns the server's database of a region (who owns each tile), downloaded again, or the copy from the last time the regions were refreshed if that fails."""
 
@@ -5375,11 +5392,29 @@ class GameBridge(th.Thread):
 			if owner is None:
 				if self.game_monitor.is_takeover(entry):
 					self.take_over(path, name, entry["mayor_name"])
+				try:
+					limit_reached = self.game_monitor.is_claim_limit_reached(path, entry)
+				except Exception as e:
+					show_error(f"Unable to check the claim limit of the city the game opened.\n\n{e}", no_ui=True)
+					limit_reached = False
+				if limit_reached:
+					self.warn_claim_limit(name)
 				return
 			print(f'- "{name}" belongs to {owner}, warning the player')
 			self.send({'type': 'guard', 'owner': owner, 'city': name, 'path': path})	# only the warning, not a line in chat too
 
 		th.Thread(target=check, daemon=True).start()
+
+
+	def warn_claim_limit(self, name: str) -> None:
+		"""Tells the player in game that they're at the region's claim limit, so the city they opened (`name`), which isn't theirs, won't be saved to the server if they found or take over a city there."""
+
+		max_region_claims = self.game_monitor.server.max_region_claims
+		cities = "1 city"
+		if max_region_claims != 1:
+			cities = f"{max_region_claims} cities"
+		print(f'- the player is at the claim limit, warning them about "{name}"')
+		self.alert(f"You've reached this region's claim limit ({cities}), so a city you found here won't be saved to the server.", title="Claim Limit Reached", body=f"You already have {cities} in this region, which is as many as this server allows.\nA city you found or take over here won't be saved to the server.")
 
 
 	def take_over(self, path: str, name: str, old_mayor_name: str) -> None:

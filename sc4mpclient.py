@@ -4453,24 +4453,15 @@ class GameMonitor(th.Thread):
 			return
 
 		# New cities
-		# A nuclear power plant exploded in a player's city: a line in chat, and the SC4MP DLL's environment advisor in the other players' open cities
+		# A nuclear power plant exploded in another player's city: the SC4MP DLL's environment advisor in the player's open city (not a line in chat)
 		if event_type == 'nuclear_meltdown':
 			city = text(event.get('city')) or "a city"
-			line = f"{name}'s nuclear power plant exploded in {city}!"
-			key = (str(event.get('time')), user_id, line)	# skip the ones already shown (recent ones are sent again when the event listener reconnects)
-			if key in self.chat_messages:
+			key = (str(event.get('time')), user_id, 'nuclear_meltdown', city)	# skip one already seen (when the event listener reconnects)
+			if key in self.chat_messages or self.is_own(user_id):
 				return
 			self.chat_messages.add(key)
-			self.chat_motd_last = False
-			if not event.get('history'):
-				print(line)
-			if isinstance(self.ui, GameMonitorUI):
-				self.ui.add_chat_info(line)
-			if self.overlay_ui is not None and not event.get('history'):
-				self.overlay_ui.show_message(line)
-			self.bridge.notify(line, history=bool(event.get('history')))
-			if not event.get('history') and not self.is_own(user_id):
-				self.bridge.neighbor_meltdown(name, city)
+			print(f"- {name}'s nuclear power plant exploded in {city}")
+			self.bridge.neighbor_meltdown(name, city)
 			return
 
 		if event_type == 'city_founded':

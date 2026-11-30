@@ -109,9 +109,8 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		with self.server.connect("dora") as s:
 			s.meltdown("Fallout")
 
-		# The DLL brings up the environment advisor, and chat says what happened
+		# The DLL brings up the environment advisor
 		self.assertIsNotNone(self.dll.wait_for("neighbor_meltdown", mayor="Dora", city="Fallout"), self.dll.messages)
-		self.assertIsNotNone(self.dll.wait_for("notify", text="Dora's nuclear power plant exploded in Fallout!"), self.dll.messages)
 
 
 	def test_other_players_city_is_downloaded(self):

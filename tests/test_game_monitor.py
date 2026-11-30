@@ -70,7 +70,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		# The DLL asks the player, and saves it right away if they claim it, then autosaves it
 		message = self.dll.wait_for("claim_prompt", path=str(path))
 		self.assertIsNotNone(message, self.dll.messages)
-		self.assertEqual(message["title"], "Unclaimed city")
+		self.assertEqual(message["title"], "Abandoned city")
 		self.assertEqual(message["text"], "Mayor Bob's claim on Oldtown has expired. Claim it to make it yours.")
 		self.assertEqual(message["minutes"], 15)
 

@@ -1066,6 +1066,17 @@ def purge_directory(directory: Path, recursive=True) -> None:
 				time.sleep(.5)
 
 
+def link_or_copy(source: Path, destination: Path) -> bool:
+	"""Hard links a file to `destination`, so it isn't written again and takes no extra disk space, or copies it if it can't be linked (eg. it's on another drive, or the file system doesn't support hard links). Both names share the same data, so only link files that are never changed in place. Returns whether it was linked."""
+
+	try:
+		os.link(source, destination)
+		return True
+	except OSError:
+		shutil.copy(source, destination)
+		return False
+
+
 def directory_size(directory: Path) -> int:
 	"""Returns the size of a directory recursively."""
 
@@ -1569,7 +1580,10 @@ def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
 						while any(cache_path.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
 							random_cache = random.choice(list(cache_path.iterdir()))
 							cache_size -= random_cache.stat().st_size
-							random_cache.unlink()
+							try:
+								random_cache.unlink()
+							except OSError:
+								pass	# eg. a plugin hard linked to it is open in SC4 (on Windows), so it's evicted another time
 						cache_size += filesize
 
 						try:
@@ -3376,8 +3390,11 @@ class ServerLoader(th.Thread):
 						# Delete the destination file if it exists
 						d.unlink(missing_ok=True)
 
-						# Copy the cached file to the destination
-						shutil.copy(t, d)
+						# Link the cached file to the destination if it's a plugin, since cached files are never changed, only replaced, and SC4 doesn't change plugins. Otherwise copy it, since SC4 writes to the regions and the launcher changes `region.ini`
+						if target == "plugins":
+							link_or_copy(t, d)
+						else:
+							shutil.copy(t, d)
 
 						# Update progress bar
 						size_downloaded += filesize
@@ -4275,7 +4292,10 @@ class GameMonitor(th.Thread):
 				while evictable and directory_size(cache_directory) > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - size:
 					random_cache = random.choice(evictable)
 					evictable.remove(random_cache)
-					random_cache.unlink()
+					try:
+						random_cache.unlink()
+					except OSError:
+						pass	# eg. a plugin hard linked to it is open in SC4 (on Windows), so it's evicted another time
 				with self.server.socket() as s:
 					for checksum, _, _, chunks in s.regions_data(uncached):
 						cache_path = cache_directory / sanitize_directory_name(checksum)
@@ -5696,7 +5716,10 @@ class RegionsRefresher(th.Thread):
 						while any(cache_directory.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
 							random_cache = random.choice(list(cache_directory.iterdir()))
 							cache_size -= random_cache.stat().st_size
-							random_cache.unlink()
+							try:
+								random_cache.unlink()
+							except OSError:
+								pass	# eg. a plugin hard linked to it is open in SC4 (on Windows), so it's evicted another time
 						cache_size += filesize
 
 						# Receive the file. Write to both the destination and cache

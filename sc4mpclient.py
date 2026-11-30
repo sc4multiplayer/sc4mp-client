@@ -4356,7 +4356,8 @@ class GameMonitor(th.Thread):
 				if self.open_city_key == (region.lower(), tuple(coords)) and self.loaded_hashcodes.get(self.open_city_key) != cache_path.name:
 					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open (so it's retried, and the game has it once it's confirmed)
 				self.replace_city(regions_path / region, coords, cache_path, entry[2])
-				self.bridge.neighbor_saved(region, coords)
+				if self.open_city_key != (region.lower(), tuple(coords)):
+					self.bridge.neighbor_saved(region, coords)	# never the open city itself, which the game can't reload while it's open
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
 				if removed_connections:

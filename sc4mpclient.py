@@ -4393,7 +4393,7 @@ class GameMonitor(th.Thread):
 		if event_type == 'nuclear_meltdown':
 			city = text(event.get('city')) or "a city"
 			key = (str(event.get('time')), user_id, 'nuclear_meltdown', city)	# skip one already seen (when the event listener reconnects)
-			if key in self.chat_messages or self.is_own(user_id):
+			if key in self.chat_messages or self.is_own(user_id) or event.get('history'):	# not old ones, which servers that kept them in the chat history send when joining
 				return
 			self.chat_messages.add(key)
 			print(f"- {name}'s nuclear power plant exploded in {city}")

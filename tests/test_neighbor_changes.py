@@ -28,7 +28,7 @@ def game_monitor(**attributes):
 
 	attributes.setdefault("server", types.SimpleNamespace(server_id="test-server"))
 	monitor = types.SimpleNamespace(DEAL_TYPES=GameMonitor.DEAL_TYPES, DEAL_OPPOSITES=GameMonitor.DEAL_OPPOSITES, DEAL_ENDED_FLAGS=GameMonitor.DEAL_ENDED_FLAGS, **attributes)
-	for name in ("get_deals_with", "get_deal_amounts", "remember_own_cities", "load_own_city_deals", "save_own_city_deals", "confirm_synced", "start_saving"):
+	for name in ("get_deals_with", "get_deal_amounts", "get_deal_terms", "remember_own_cities", "load_own_city_deals", "save_own_city_deals", "confirm_synced", "start_saving"):
 		setattr(monitor, name, types.MethodType(getattr(GameMonitor, name), monitor))
 	return monitor
 
@@ -72,6 +72,9 @@ class DealsWithTest(unittest.TestCase):
 		monitor = game_monitor()
 		self.assertEqual(monitor.get_deal_amounts(bravo, (20, 20), (20, 16), 4, 4), {SELL_POWER: 1000})
 		self.assertEqual(GameMonitor.DEAL_AMOUNT_TEXTS[SELL_POWER].format(1000), "buy 1,000 MWh of power from us")
+
+		# And its monthly price in simoleons
+		self.assertEqual(monitor.get_deal_terms(bravo, (20, 20), (20, 16), 4, 4), {SELL_POWER: (1000, 151)})
 
 
 	def test_ended_deals_dont_count(self):

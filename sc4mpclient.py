@@ -5930,7 +5930,7 @@ class GameBridge(th.Thread):
 			minutes = max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1)
 
 		print(f'- asking the player whether to claim "{name}"')
-		self.send({'type': 'claim_prompt', 'path': path, 'title': "Unclaimed city", 'text': text, 'minutes': minutes})
+		self.send({'type': 'claim_prompt', 'path': path, 'title': "Abandoned city", 'text': text, 'minutes': minutes})
 
 
 	def claim_established(self, path: str, name: str) -> None:

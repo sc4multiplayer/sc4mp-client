@@ -1081,6 +1081,61 @@ def directory_size(directory: Path) -> int:
 	return size
 
 
+def stored_data_size(directory: Path, shared=True) -> int:
+	"""Returns the size of the files in a folder of the launch path, without its readme file. If not `shared`, files hard linked somewhere else too (eg. offline copies of cached files) aren't counted, so it's the space only that folder uses."""
+
+	size = 0
+
+	for path in directory.rglob("*"):
+		if path == directory / "_README.txt":
+			continue
+		try:
+			if not path.is_file():
+				continue
+			stat = path.stat()	# not `os.scandir`, which doesn't give the number of links on Windows
+		except FileNotFoundError:
+			continue	# eg. deleted meanwhile
+		if not shared and stat.st_nlink > 1:
+			continue
+		size += stat.st_size
+
+	return size
+
+
+def clear_storage_folder(directory: Path) -> None:
+	"""Deletes everything in a folder of the launch path, except its readme file."""
+
+	readme_path = directory / "_README.txt"
+	readme = None
+	if readme_path.exists():
+		readme = readme_path.read_bytes()
+
+	purge_directory(directory)
+
+	if readme is not None:
+		readme_path.write_bytes(readme)
+
+
+def clear_offline_regions() -> int:
+	"""Deletes the local copies of all servers' regions (see `update_offline_regions`), except the ones being updated right now (eg. by an export). Returns how many were skipped."""
+
+	skipped = 0
+
+	for path in (Path(SC4MP_LAUNCHPATH) / "_Offline").iterdir():
+		if not path.is_dir():
+			continue
+		lock = get_offline_regions_lock(path.name)
+		if not lock.acquire(blocking=False):
+			skipped += 1
+			continue
+		try:
+			shutil.rmtree(path)
+		finally:
+			lock.release()
+
+	return skipped
+
+
 def load_json(filename):
 	"""Returns data from a json file as a dictionary."""
 	try:
@@ -6183,6 +6238,13 @@ class GeneralSettingsUI(tk.Toplevel):
 
 class StorageSettingsUI(tk.Toplevel):
 
+	# The folders of the launch path the player can clear: folder, label, and the question asked before clearing it
+	STORED_DATA = [
+		("_Cache", "Download cache", "Clear the download cache?\n\nThe files will be downloaded again when they're needed."),
+		("_Offline", "Offline copies of regions", "Delete the offline copies of all servers' regions?\n\nYou won't be able to export the regions of servers that are offline or gone anymore. This can't be undone."),
+		("_Salvage", "Salvaged cities", "Delete the cities whose save failed?\n\nThey're put back in the Downloads region the next time you join their server, so you won't be able to get them back. This can't be undone."),
+	]
+
 
 	def __init__(self):
 
@@ -6198,8 +6260,8 @@ class StorageSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 320)
-		self.minsize(450, 320)
+		self.maxsize(450, 420)
+		self.minsize(450, 420)
 		self.grid()
 		center_window(self)
 
@@ -6241,6 +6303,25 @@ class StorageSettingsUI(tk.Toplevel):
 		self.offline_regions_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
 		self.config_update.append((self.offline_regions_frame.checkbutton_variable, "offline_regions"))
 
+		# Stored data frame (how much space each folder uses, and a button to clear it)
+		self.stored_data_frame = tk.LabelFrame(self, text="Stored data")
+		self.stored_data_frame.grid(row=2, column=0, columnspan=3, padx=10, pady=(10, 0), sticky="we")
+		self.stored_data_frame.columnconfigure(1, weight=1)
+		self.stored_data_frame.size_labels = {}
+		for row, (folder, text, question) in enumerate(self.STORED_DATA):
+			label = ttk.Label(self.stored_data_frame, text=text)
+			label.grid(row=row, column=0, columnspan=1, padx=10, pady=(5, 0), sticky="w")
+			size_label = ttk.Label(self.stored_data_frame)
+			size_label.grid(row=row, column=1, columnspan=1, padx=10, pady=(5, 0), sticky="e")
+			self.stored_data_frame.size_labels[folder] = size_label
+			button = ttk.Button(self.stored_data_frame, text="Clear", command=lambda folder=folder: self.clear_stored_data(folder))
+			button.grid(row=row, column=2, columnspan=1, padx=10, pady=(5, 0), sticky="e")
+
+		# Stored data label
+		self.stored_data_frame.label = ttk.Label(self.stored_data_frame, text="Offline copies only count the space they don't share with the cache.")
+		self.stored_data_frame.label.grid(row=len(self.STORED_DATA), column=0, columnspan=3, padx=10, pady=10, sticky="w")
+		self.show_stored_data_sizes()
+
 		# Cache size frame
 		self.cache_size_frame = tk.LabelFrame(self, text="Cache size")
 		self.cache_size_frame.grid(row=99, column=0, columnspan=1, padx=10, pady=10, sticky="w")
@@ -6254,10 +6335,6 @@ class StorageSettingsUI(tk.Toplevel):
 		# Cache size label
 		#self.cache_size_frame.label = ttk.Label(self.cache_size_frame, text="mb")
 		#self.cache_size_frame.label.grid(row=0, column=1, columnspan=1, padx=(2,10), pady=10, sticky="w")
-
-		# Clear cache button
-		self.cache_size_frame.button = ttk.Button(self.cache_size_frame, text="Clear cache", command=self.clear_cache)
-		self.cache_size_frame.button.grid(row=1, column=0, columnspan=2, padx=10, pady=(0, 10), sticky="w")
 
 		# Reset button
 		self.reset_button = ttk.Button(self, text="Reset", command=self.reset)
@@ -6276,10 +6353,41 @@ class StorageSettingsUI(tk.Toplevel):
 		self.ok_cancel.cancel_button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
 
 
-	def clear_cache(self):
+	def show_stored_data_sizes(self):
 
-		#if (messagebox.askokcancel(title=SC4MP_TITLE, message="Clear the download cache?", icon="warning")): #TODO make yes/no
-		purge_directory(Path(SC4MP_LAUNCHPATH) / "_Cache")
+		for folder, text, question in self.STORED_DATA:
+			try:
+				shared = folder != "_Offline"	# most of the offline copies are hard links to the cache
+				size = stored_data_size(Path(SC4MP_LAUNCHPATH) / folder, shared=shared)
+				self.stored_data_frame.size_labels[folder]["text"] = format_filesize(size)
+			except Exception as e:
+				show_error(e, no_ui=True)
+				self.stored_data_frame.size_labels[folder]["text"] = "?"
+
+
+	def clear_stored_data(self, folder):
+		"""Asks before clearing a folder of the launch path (see `STORED_DATA`), then clears it."""
+
+		folder_question = None
+		for stored_data_folder, text, question in self.STORED_DATA:
+			if stored_data_folder == folder:
+				folder_question = question
+		if folder_question is None:
+			return	# only the folders listed, never eg. `_Database`
+		if not messagebox.askyesno(title=SC4MP_TITLE, message=folder_question, icon="warning", parent=self):
+			return
+
+		try:
+			if folder == "_Offline":
+				skipped = clear_offline_regions()
+				if skipped > 0:
+					show_warning("Some offline copies are being updated right now, so they weren't deleted. Try again later.")
+			else:
+				clear_storage_folder(Path(SC4MP_LAUNCHPATH) / folder)
+		except Exception as e:
+			show_error(f"Unable to clear \"{folder}\".\n\n{e}")
+
+		self.show_stored_data_sizes()
 
 
 	def browse_path(self):

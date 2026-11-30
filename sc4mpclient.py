@@ -5043,6 +5043,12 @@ class GameMonitor(th.Thread):
 	def get_deal_amounts(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> dict[int, int]:
 		"""The same deals as `get_deals_with`, with each one's amount (eg. MWh of power)."""
 
+		return {deal_type: terms[0] for deal_type, terms in self.get_deal_terms(region_view, city_coords, neighbor_coords, city_size, neighbor_size).items()}
+
+
+	def get_deal_terms(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> dict[int, tuple[int, int]]:
+		"""The same deals as `get_deals_with`, with each one's amount (eg. MWh of power) and monthly price in simoleons, as `(amount, price)`."""
+
 		def in_city(x, z, coords, size):
 			return coords[0] <= x < coords[0] + size and coords[1] <= z < coords[1] + size
 
@@ -5051,13 +5057,14 @@ class GameMonitor(th.Thread):
 			for deal in deals_list:
 				deal_type, other_x, other_z = struct.unpack_from("<Lii", deal, 2)
 				amount = struct.unpack_from("<i", deal, 14)[0]
+				price = struct.unpack_from("<q", deal, 22)[0]
 				flags, city_x, city_z = struct.unpack_from("<Lii", deal, 30)
 				if deal_type not in self.DEAL_TYPES or flags & self.DEAL_ENDED_FLAGS:
 					continue
 				if in_city(city_x, city_z, city_coords, city_size) and in_city(other_x, other_z, neighbor_coords, neighbor_size):
-					deals[deal_type] = amount
+					deals[deal_type] = (amount, price)
 				elif in_city(city_x, city_z, neighbor_coords, neighbor_size) and in_city(other_x, other_z, city_coords, city_size):
-					deals[self.DEAL_OPPOSITES[deal_type]] = amount
+					deals[self.DEAL_OPPOSITES[deal_type]] = (amount, price)
 		return deals
 
 
@@ -5103,20 +5110,24 @@ class GameMonitor(th.Thread):
 
 		city_name = ""
 		mayor_name = ""
-		amounts = {}
+		terms = {}
 		try:
 			with SC4Savegame(neighbor_path, error_callback=None) as savegame:
 				city = savegame.get_SC4ReadRegionalCity()
 			city_name = city["cityName"]
 			mayor_name = city["mayorName"]
-			amounts = self.get_deal_amounts(city, city_coords, coords, city_size, neighbor_size)
+			terms = self.get_deal_terms(city, city_coords, coords, city_size, neighbor_size)
 		except Exception as e:
 			show_error(e, no_ui=True)
 
 		added_texts = []
 		for deal_type in added:
-			if amounts.get(deal_type, 0) > 0:
-				added_texts.append(self.DEAL_AMOUNT_TEXTS[deal_type].format(amounts[deal_type]))
+			amount, price = terms.get(deal_type, (0, 0))
+			if amount > 0:
+				added_text = self.DEAL_AMOUNT_TEXTS[deal_type].format(amount)
+				if price > 0:
+					added_text += f" for §{price:,} a month"
+				added_texts.append(added_text)
 			else:
 				added_texts.append(self.DEAL_TYPES[deal_type][0])
 		added_text = " and ".join(added_texts)

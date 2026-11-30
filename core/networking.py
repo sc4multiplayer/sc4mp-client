@@ -34,7 +34,7 @@ COMMAND_TIME = 'Time'
 COMMAND_LOADING_BACKGROUND = 'LdgBkg'
 COMMAND_SUBSCRIBE = 'Subscr'
 COMMAND_CHAT = 'Chat'
-COMMAND_MELTDOWN = 'Mltdwn'
+COMMAND_GAME_EVENT = 'GmEvnt'
 
 
 def send_json(s: socket.socket, data, length_encoding="I"):
@@ -663,10 +663,11 @@ class ClientSocket(Socket):
 		)
 
 
-	def meltdown(self, city: str, **headers):
+	def game_event(self, event: str, city: str, **headers):
+		"""Tells the server about an in-game event in one of the player's cities, eg. `nuclear_meltdown` (see `core.events.GameEvent`)."""
 
 		self.request(
-			command=COMMAND_MELTDOWN, city=city, **headers
+			command=COMMAND_GAME_EVENT, event=event, city=city, **headers
 		)
 
 
@@ -727,7 +728,7 @@ class BaseRequestHandler(Thread):
 			COMMAND_LOADING_BACKGROUND: self.res_loading_background,
 			COMMAND_SUBSCRIBE: self.res_subscribe,
 			COMMAND_CHAT: self.res_chat,
-			COMMAND_MELTDOWN: self.res_meltdown
+			COMMAND_GAME_EVENT: self.res_game_event
 		}
 
 		self.require_auth = [
@@ -735,7 +736,7 @@ class BaseRequestHandler(Thread):
 			COMMAND_TOKEN,
 			COMMAND_SUBSCRIBE,
 			COMMAND_CHAT,
-			COMMAND_MELTDOWN
+			COMMAND_GAME_EVENT
 		]
 
 		if private:
@@ -768,7 +769,7 @@ class BaseRequestHandler(Thread):
 	def res_loading_background(self): self.respond()
 	def res_subscribe(self): self.respond()
 	def res_chat(self): self.respond()
-	def res_meltdown(self): self.respond()
+	def res_game_event(self): self.respond()
 
 
 	def get_header(self, key: str, type: Type):

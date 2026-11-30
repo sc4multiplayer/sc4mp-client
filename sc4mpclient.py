@@ -4521,10 +4521,10 @@ class GameMonitor(th.Thread):
 
 
 	def send_meltdown(self, city: str) -> None:
-		"""Tells the server a nuclear power plant exploded in one of the player's cities, which tells the other players. Raises an error if it can't (eg. a server that doesn't know about meltdowns)."""
+		"""Tells the server a nuclear power plant exploded in one of the player's cities, which tells the other players. Raises an error if it can't (eg. a server that doesn't know about in-game events)."""
 
 		with self.server.socket() as s:
-			s.meltdown(city)
+			s.game_event('nuclear_meltdown', city)
 
 
 	def send_chat(self, message: str) -> None:

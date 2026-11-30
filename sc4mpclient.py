@@ -4388,7 +4388,7 @@ class GameMonitor(th.Thread):
 		if isinstance(self.ui, GameMonitorUI):
 			self.ui.chat_batch_start()
 
-		while event := self.event_listener.pop(('chat', 'user_join', 'user_leave', 'city_founded', 'nuclear_meltdown', 'welcome', 'motd')):
+		while event := self.event_listener.pop(('chat', 'user_join', 'user_leave', 'city_founded', 'nuclear_meltdown', 'welcome', 'motd') + tuple(f"disaster_{kind}" for kind in self.DISASTER_TEXTS)):
 			try:
 				self.show_chat_event(*event)
 			except Exception as e:
@@ -4464,6 +4464,21 @@ class GameMonitor(th.Thread):
 			self.bridge.neighbor_meltdown(name, city)
 			return
 
+		# A disaster started in another player's city in the region of the player's open city: the SC4MP DLL's safety advisor in that city (not a line in chat)
+		if event_type.startswith('disaster_') and event_type[len('disaster_'):] in self.DISASTER_TEXTS:
+			kind = event_type[len('disaster_'):]
+			city = text(event.get('city')) or "a city"
+			key = (str(event.get('time')), user_id, event_type, city)	# skip one already seen (when the event listener reconnects)
+			if key in self.chat_messages or self.is_own(user_id) or event.get('history'):
+				return
+			self.chat_messages.add(key)
+			open_path = self.bridge.open_city_path
+			if not open_path or PureWindowsPath(open_path).parent.name.lower() != text(event.get('region')).lower():
+				return	# only the open city's region, so disasters elsewhere on the server don't keep bringing up the advisor
+			print(f"- {name}'s city {city} was hit by {self.DISASTER_TEXTS[kind]}")
+			self.bridge.neighbor_disaster(name, city, kind, self.DISASTER_TEXTS[kind])
+			return
+
 		if event_type == 'city_founded':
 			city = text(event.get('city')) or "a city"
 			region = text(event.get('region'))
@@ -4518,6 +4533,26 @@ class GameMonitor(th.Thread):
 		# The name's color is picked from the name as the Chat tab gets it (with characters Tk can't show replaced), so it's the same in both
 		color = GameMonitorUI.CHAT_NAME_COLORS[chat_name_color(tk_safe(name), user_id)]
 		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id))
+
+
+	# The disasters the SC4MP DLL reports, and how the advisor names them ("hit by a tornado")
+	DISASTER_TEXTS = {
+		'fire': "a fire",
+		'tornado': "a tornado",
+		'earthquake': "an earthquake",
+		'volcano': "a volcano",
+		'meteor': "a meteor",
+		'ufo': "a UFO attack",
+		'robot': "a giant robot",
+		'riot': "a riot",
+	}
+
+
+	def send_disaster(self, city: str, kind: str) -> None:
+		"""Tells the server a disaster (`kind`, one of `DISASTER_TEXTS`) started in one of the player's cities, which tells the other players. Raises an error if it can't (eg. a server that doesn't know about disasters)."""
+
+		with self.server.socket() as s:
+			s.game_event(f"disaster_{kind}", city)
 
 
 	def send_meltdown(self, city: str) -> None:
@@ -5872,6 +5907,9 @@ class GameBridge(th.Thread):
 		elif message_type == 'nuclear_meltdown':
 			self.meltdown(name)
 
+		elif message_type == 'disaster':
+			self.disaster(name, text('disaster'))
+
 		else:
 			print(f'[WARNING] Ignored a message from the SC4MP DLL with type "{message_type}"')
 
@@ -5907,6 +5945,23 @@ class GameBridge(th.Thread):
 				self.game_monitor.send_meltdown(city)
 			except Exception as e:
 				print(f"[WARNING] Unable to tell the server about the nuclear meltdown. {e}")	# eg. another mayor's city, or an older server
+
+		th.Thread(target=send, daemon=True).start()
+
+
+	def disaster(self, city: str, kind: str) -> None:
+		"""Tells the server that a disaster (`kind`) started in the open city, `city`, so the other players in its region hear about it. Only the player's own cities count, and guests' never do. In the background, since it asks the server."""
+
+		if not city or self.game_monitor.guest or kind not in GameMonitor.DISASTER_TEXTS:
+			return
+
+		print(f'- a disaster ({kind}) started in "{city}", telling the server')
+
+		def send():
+			try:
+				self.game_monitor.send_disaster(city, kind)
+			except Exception as e:
+				print(f"[WARNING] Unable to tell the server about the disaster. {e}")	# eg. another mayor's city, one reported a moment ago, or an older server
 
 		th.Thread(target=send, daemon=True).start()
 
@@ -6107,6 +6162,11 @@ class GameBridge(th.Thread):
 			return
 		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'city_size': city_size, 'neighbor_size': neighbor_size, 'loaded': loaded})
 
+
+	def neighbor_disaster(self, mayor: str, city: str, kind: str, disaster: str) -> None:
+		"""Has the DLL bring up the safety advisor about a disaster (`kind`, named `disaster`, eg. "a tornado") that started in `mayor`'s city `city`."""
+
+		self.send({'type': 'neighbor_disaster', 'mayor': mayor, 'city': city, 'disaster': kind, 'text': disaster})
 
 
 	def neighbor_meltdown(self, mayor: str, city: str) -> None:

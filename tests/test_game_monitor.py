@@ -71,7 +71,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		message = self.dll.wait_for("claim_prompt", path=str(path))
 		self.assertIsNotNone(message, self.dll.messages)
 		self.assertEqual(message["title"], "Unclaimed city")
-		self.assertEqual(message["text"], "Mayor Bob's claim on Oldtown has expired. Claim it to make it yours. It's saved now, then every 15 minutes.")
+		self.assertEqual(message["text"], "Mayor Bob's claim on Oldtown has expired. Claim it to make it yours.")
 		self.assertEqual(message["minutes"], 15)
 
 

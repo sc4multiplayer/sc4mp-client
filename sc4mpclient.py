@@ -5410,12 +5410,10 @@ class GameBridge(th.Thread):
 			text = f"{name} isn't claimed by anyone."
 		else:
 			text = f"Mayor {entry['mayor_name']}'s claim on {name} has expired."
+		text += " Claim it to make it yours."
 		minutes = 0
 		if sc4mp_config["GENERAL"]["autosave"]:
 			minutes = max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1)
-			text += f" Claim it to make it yours. It's saved now, then every {minutes} minutes."
-		else:
-			text += " Claim it to make it yours. It's saved now."
 
 		print(f'- asking the player whether to claim "{name}"')
 		self.send({'type': 'claim_prompt', 'path': path, 'title': "Unclaimed city", 'text': text, 'minutes': minutes})

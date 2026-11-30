@@ -46,7 +46,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		# So it's the player's, and the DLL autosaves it from now on
 		message = self.dll.wait_for("autosave", path=str(path))
 		self.assertIsNotNone(message, self.dll.messages)
-		self.assertEqual(message["minutes"], 10)
+		self.assertEqual(message["minutes"], 15)
 		self.assertFalse(message["now"])
 
 
@@ -59,6 +59,20 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		message = self.dll.wait_for("autosave", path=str(path), now=True)
 		self.assertIsNotNone(message, self.dll.messages)
+
+
+	def test_expired_city_asks_to_claim_it(self):
+
+		# A city another mayor founded, whose claim expired
+		path = launcher.local_savegame_path(20, 4)
+		self.game_monitor.bridge.ask_to_claim(str(path), "Oldtown", {"owner": harness.hash_user_id("bob"), "mayor_name": "Bob"})
+
+		# The DLL asks the player, and saves it right away if they claim it, then autosaves it
+		message = self.dll.wait_for("claim_prompt", path=str(path))
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertEqual(message["title"], "Unclaimed city")
+		self.assertEqual(message["text"], "Mayor Bob's claim on Oldtown has expired. Claim it to make it yours. It's saved now, then every 15 minutes.")
+		self.assertEqual(message["minutes"], 15)
 
 
 	def test_other_players_city_is_downloaded(self):

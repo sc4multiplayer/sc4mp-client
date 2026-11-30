@@ -115,7 +115,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("auto_refresh", True),
 
 		("autosave", True),
-		("autosave_interval", 10),	# minutes of play
+		("autosave_interval", 15),	# minutes of play
 
 	]),
 	("STORAGE", [
@@ -5384,6 +5384,7 @@ class GameBridge(th.Thread):
 			if owner is None:
 				if self.game_monitor.is_takeover(entry):
 					self.take_over(path, name, entry["mayor_name"])
+					self.ask_to_claim(path, name, entry)
 				elif entry and self.game_monitor.is_own(entry.get("owner")):
 					self.autosave(path)	# the player's own city
 				return
@@ -5400,6 +5401,24 @@ class GameBridge(th.Thread):
 			return
 		print(f'- autosaving "{PureWindowsPath(path).name}" every {sc4mp_config["GENERAL"]["autosave_interval"]} minutes')
 		self.send({'type': 'autosave', 'path': path, 'minutes': max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1), 'now': now})
+
+
+	def ask_to_claim(self, path: str, name: str, entry: dict) -> None:
+		"""Has the DLL ask the player whether to claim the city they opened (saved at `path`), which another mayor founded (its `entry` in the region's database) and whose claim expired or who never claimed it. If they do, the DLL saves it right away, so it's claimed without saving by hand, and then autosaves it (see `autosave`)."""
+
+		if entry.get("owner") is None:
+			text = f"{name} isn't claimed by anyone."
+		else:
+			text = f"Mayor {entry['mayor_name']}'s claim on {name} has expired."
+		minutes = 0
+		if sc4mp_config["GENERAL"]["autosave"]:
+			minutes = max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1)
+			text += f" Claim it to make it yours. It's saved now, then every {minutes} minutes."
+		else:
+			text += " Claim it to make it yours. It's saved now."
+
+		print(f'- asking the player whether to claim "{name}"')
+		self.send({'type': 'claim_prompt', 'path': path, 'title': "Unclaimed city", 'text': text, 'minutes': minutes})
 
 
 	def claim_established(self, path: str, name: str) -> None:

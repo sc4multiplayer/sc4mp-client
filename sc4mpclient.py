@@ -115,7 +115,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("auto_refresh", True),
 
 		("autosave", True),
-		("autosave_interval", 15),	# minutes of play
+		("autosave_interval", 15),	# minutes
 
 	]),
 	("STORAGE", [

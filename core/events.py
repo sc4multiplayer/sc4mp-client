@@ -5,6 +5,20 @@ from itertools import count
 from threading import Lock, Condition
 
 
+class GameEvent:
+	"""The in-game events a launcher can tell the server about, in the player's own cities (it hears them from the SC4MP DLL), which the server sends on to the other players right away, so their SC4MP DLL can tell them in game. By type: what happened, for the server's log ("Ann's nuclear power plant exploded in Alpha"), and how long a player waits between two of them, so a buggy or modified launcher can't flood everyone's games."""
+
+	TYPES = {
+		'nuclear_meltdown': {'text': "nuclear power plant exploded in", 'interval': 10 * 60},
+	}
+
+
+	@classmethod
+	def is_type(cls, event_type) -> bool:
+
+		return isinstance(event_type, str) and event_type in cls.TYPES
+
+
 class EventChannel:
 
 

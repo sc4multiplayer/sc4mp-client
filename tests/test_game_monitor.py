@@ -26,11 +26,11 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 
 	def meltdowns_supported(self):
-		"""Whether the server relays nuclear meltdowns (older servers drop the connection on the request)."""
+		"""Whether the server relays in-game events like nuclear meltdowns (older servers drop the connection on the request)."""
 
 		try:
 			with self.server.connect("meltdown-probe") as s:
-				s.meltdown("Nowhere")
+				s.game_event("nuclear_meltdown", "Nowhere")
 		except RefusedException:
 			return True	# "That isn't one of your cities."
 		except Exception:
@@ -76,7 +76,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(self.server.push("dora", [savegame]), "ok")
 
 		with self.server.connect("dora") as s:
-			s.meltdown("Fallout")
+			s.game_event("nuclear_meltdown", "Fallout")
 
 		# The DLL brings up the environment advisor
 		self.assertIsNotNone(self.dll.wait_for("neighbor_meltdown", mayor="Dora", city="Fallout"), self.dll.messages)

@@ -125,5 +125,39 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(harness.md5(path), harness.md5(server_copy))
 
 
+class ClaimLimitTest(launcher.LauncherTestCase):
+	"""With its own server, since the player's claims count against the region's limit (one city by default)."""
+
+
+	@classmethod
+	def setUpClass(cls):
+
+		super().setUpClass()
+
+		cls.joined_server = cls.join()
+		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
+
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.addClassCleanup(cls.dll.close)
+
+
+	def test_warned_at_the_claim_limit(self):
+
+		# The player's one city in the region
+		savegame = harness.make_savegame(self.server.savegame_path(0, 0), self.temporary_directory() / "city.sc4", city="Firstville", mayor="Alice", date=2)
+		self.assertEqual(self.server.push(self.joined_server.user_id, [savegame]), "ok")
+		shutil.copy(savegame, launcher.local_savegame_path(0, 0))	# as the player saved it
+
+		# Their own city isn't warned about
+		self.dll.send(type="city_loaded", name="Firstville", path=str(launcher.local_savegame_path(0, 0)))
+		self.assertIsNone(self.dll.wait_for("alert", timeout=5), self.dll.messages)
+
+		# An empty tile is, since a city founded there won't be saved
+		self.dll.send(type="city_loaded", name="New City", path=str(launcher.local_savegame_path(8, 8)))
+		alert = self.dll.wait_for("alert", title="Claim Limit Reached")
+		self.assertIsNotNone(alert, self.dll.messages)
+		self.assertIn("(1 city)", alert["text"])
+
+
 if __name__ == "__main__":
 	unittest.main()

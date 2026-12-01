@@ -61,6 +61,18 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertIsNotNone(message, self.dll.messages)
 
 
+	def test_city_on_a_tile_without_savegame_is_saved_to_claim_it(self):
+
+		# A tile with no savegame (eg. in a region without placeholder cities), where the game names the city's savegame before it writes it (sc4multiplayer/sc4mp-server#361)
+		path = launcher.local_savegame_path(16, 4).parent / "City - New City.sc4"
+		self.assertFalse(path.exists())
+
+		self.dll.send(type="city_established", name="New City", path=str(path))
+
+		message = self.dll.wait_for("autosave", path=str(path), now=True)
+		self.assertIsNotNone(message, self.dll.messages)
+
+
 	def test_expired_city_asks_to_claim_it(self):
 
 		# A city another mayor founded, whose claim expired

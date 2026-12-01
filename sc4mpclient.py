@@ -5426,6 +5426,12 @@ class GameBridge(th.Thread):
 			return	# an older DLL, which doesn't send the savegame's path
 
 		def check():
+
+			# A city established on a tile that had no savegame (eg. in a region without placeholder cities) has none until it's first saved. Then no other mayor can have claimed it
+			if not (Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name).exists():
+				self.autosave(path, now=True)
+				return
+
 			try:
 				entry = self.game_monitor.get_city_entry(path)
 				owner = self.game_monitor.get_tile_owner(entry)

@@ -202,6 +202,8 @@ class PushedCopyTest(unittest.TestCase):
 		self.key = ("plains", (20, 20))
 		self.during_push = lambda: None	# what happens in the game while the push is under way
 		self.result = "ok"	# the server's answer
+		self.before_sending = lambda: None
+		self.sent = b""
 
 		test = self
 
@@ -213,9 +215,9 @@ class PushedCopyTest(unittest.TestCase):
 			def save(self, base_hashcodes):
 				test.base_hashcodes = base_hashcodes
 			def send_json(self, data):
-				pass
+				test.before_sending()
 			def sendall(self, data):
-				pass
+				test.sent += data
 			def save_result(self):
 				test.during_push()
 				return test.result
@@ -232,7 +234,7 @@ class PushedCopyTest(unittest.TestCase):
 		)
 		setattr(self.monitor, "save", types.MethodType(GameMonitor.save, self.monitor))
 		self.monitor.get_city_key = lambda path: self.key
-		self.monitor.get_city_hashcode = lambda path: "pushed"
+		self.pushed = hashlib.md5(b"saved").hexdigest()
 		self.monitor.get_date = lambda path: b"date"
 		for name in ("set_overlay_state", "report", "report_quietly", "save_offline_regions", "remember_own_cities"):
 			setattr(self.monitor, name, lambda *args, **kwargs: None)
@@ -247,7 +249,7 @@ class PushedCopyTest(unittest.TestCase):
 		# The SC4MP DLL confirms a server copy older than the push only after it went through
 		self.monitor.confirm_synced("synced")
 
-		self.assertEqual(self.monitor.loaded_hashcodes[self.key], "pushed")
+		self.assertEqual(self.monitor.loaded_hashcodes[self.key], self.pushed)
 
 
 	def test_saved_again_during_the_push(self):
@@ -257,11 +259,11 @@ class PushedCopyTest(unittest.TestCase):
 		self.monitor.save([self.path])
 
 		# The second save's push starts from what the first one pushed
-		self.assertEqual(self.monitor.save_base_hashcodes, {self.key: "pushed"})
+		self.assertEqual(self.monitor.save_base_hashcodes, {self.key: self.pushed})
 
 		self.during_push = lambda: None
 		self.monitor.save([self.path])
-		self.assertEqual(self.base_hashcodes, ["pushed"])
+		self.assertEqual(self.base_hashcodes, [self.pushed])
 		self.assertIsNone(self.monitor.save_base_hashcodes)
 
 
@@ -275,6 +277,16 @@ class PushedCopyTest(unittest.TestCase):
 		self.result = "ok"
 		self.monitor.save([self.path])
 		self.assertEqual(self.monitor.pushed_dates, {self.path: b"date"})
+
+
+	def test_saved_again_while_sending(self):
+		"""What's sent is the copy kept when the push started, so a save the game writes during a long push can't be sent half done."""
+
+		self.before_sending = lambda: self.path.write_bytes(b"autosaved")
+		self.monitor.save([self.path])
+
+		self.assertEqual(self.sent, b"saved")
+		self.assertEqual(self.monitor.loaded_hashcodes[self.key], self.pushed)
 
 
 class SyncedAfterNeighboursTest(unittest.TestCase):

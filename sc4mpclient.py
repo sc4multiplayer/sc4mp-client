@@ -5491,12 +5491,19 @@ class GameMonitor(th.Thread):
 
 		# Salvage
 		salvage_directory = Path(SC4MP_LAUNCHPATH) / "_Salvage" / self.server.server_id / datetime.now().strftime("%Y%m%d%H%M%S")
+		salvage_paths = []
 		for path in save_city_paths:
 			relpath = path.relative_to(Path(SC4MP_LAUNCHPATH) / "Regions")
 			filename = salvage_directory / relpath
 			directory = filename.parent
 			directory.mkdir(exist_ok=True, parents=True)
 			shutil.copy(path, filename)
+			salvage_paths.append(filename)
+
+		# The salvage copies are what's read, hashed and sent from here on, not the savegames in the region.
+		# The game may save again (eg. an autosave) while a big push is under way,
+		# and reading a savegame for that long could send half of one save and half of the next,
+		# or make SC4 fail to write it ("Error saving city").
 
 		# Verify that all saves come from the same region
 		regions = set([save_city_path.parent.name for save_city_path in save_city_paths])
@@ -5510,26 +5517,26 @@ class GameMonitor(th.Thread):
 		with self.server.socket() as s:
 
 			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known, which the server handles like a push from an older launcher)
-			keys = [self.get_city_key(path) for path in save_city_paths]
+			keys = [self.get_city_key(path) for path in salvage_paths]	# the same as the region's savegames', since the copies are in a folder named after the region
 			base_hashcodes = self.save_base_hashcodes
 			if base_hashcodes is None:
 				base_hashcodes = self.loaded_hashcodes	# an older DLL, which doesn't say when the game saves
 			s.save(base_hashcodes=[base_hashcodes.get(key) for key in keys])
-			pushed_hashcodes = [self.get_city_hashcode(path) for path in save_city_paths]
-			pushed_dates = [self.get_date(path) for path in save_city_paths]
+			pushed_hashcodes = [md5(path) for path in salvage_paths]
+			pushed_dates = [self.get_date(path) for path in salvage_paths]
 
 			# Send region name and file sizes
 			s.send_json([
 				region,
-				[os.path.getsize(save_city_path) for save_city_path in save_city_paths]
+				[os.path.getsize(salvage_path) for salvage_path in salvage_paths]
 			])
 
 			# Send file contents
-			total_filesize = sum([save_city_path.stat().st_size for save_city_path in save_city_paths])
+			total_filesize = sum([salvage_path.stat().st_size for salvage_path in salvage_paths])
 			filesize_sent = 0
 			filesize_reported = None
-			for save_city_path in save_city_paths:
-				with open(save_city_path, "rb") as file:
+			for salvage_path in salvage_paths:
+				with open(salvage_path, "rb") as file:
 					while True:
 						data = file.read(SC4MP_BUFFER_SIZE)
 						if not data:

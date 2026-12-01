@@ -3756,7 +3756,7 @@ class GameMonitor(th.Thread):
 		# Deals added to the open city live, by its savegame and the neighbour's tile, as types from its side
 		self.live_deals: dict[tuple, set[int]] = {}
 
-		# The region view of each city the player pushed or loaded last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about. Their deals are kept between launches (see `load_own_city_deals`)
+		# The region view of each of the player's own cities as they pushed or loaded it last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about. Their deals are kept between launches (see `load_own_city_deals`)
 		self.own_city_views: dict[tuple, dict] = self.load_own_city_deals()
 
 		# Ping
@@ -3968,7 +3968,6 @@ class GameMonitor(th.Thread):
 				self.bridge.progress("Saving...")	# the last line of the game's chat while the push lasts, followed by the result
 				self.set_overlay_state('saving')
 				self.save(save_city_paths)
-				self.remember_own_cities(save_city_paths)
 				self.unpushed_cities.difference_update(save_city_paths)	# pushed (or rejected by the server, in which case they're salvaged)
 				break
 			except (NetworkException, socket.timeout, socket.error) as e: # Is `ConnectionResetError` a `socket.error`?
@@ -5230,11 +5229,14 @@ class GameMonitor(th.Thread):
 			open_z = city_coords[1] * 64
 			open_size = open_city["citySizeX"] * 64
 
-			# Its deals as the player last pushed or loaded it, since the savegame may already have the ones the server wrote into it since. From now on, it's as it was loaded
+			# Its deals as the player last pushed or loaded it, since the savegame may already have the ones the server wrote into it since. From now on, it's as it was loaded. Only if it's the player's city: what another mayor did with theirs since the player last looked at it isn't news to the player, not even once they take it over
 			key = (region_path.name.lower(), city_coords)
-			own_city = self.own_city_views.get(key, open_city)
-			self.own_city_views[key] = open_city
-			self.save_own_city_deals()
+			own_city = open_city
+			entry = self.get_city_entry(path)
+			if entry and self.is_own(entry.get("owner")):
+				own_city = self.own_city_views.get(key, open_city)
+				self.own_city_views[key] = open_city
+				self.save_own_city_deals()
 
 			# The connections neighbours made to the city, which wait for it in its savegame until SC4 builds them when it loads it: the last change at each cell, if it's an addition
 			changes = {}
@@ -5277,7 +5279,7 @@ class GameMonitor(th.Thread):
 
 
 	def remember_own_cities(self, city_paths: list[Path]) -> None:
-		"""Keeps the region views of the cities the player just pushed (see `own_city_views`). They have the deals added live too, as the player kept or cancelled them, so those aren't remembered apart anymore: a deal the player cancelled isn't one a neighbour can call off."""
+		"""Keeps the region views of the cities the server just took from the player (see `own_city_views`). They have the deals added live too, as the player kept or cancelled them, so those aren't remembered apart anymore: a deal the player cancelled isn't one a neighbour can call off."""
 
 		self.live_deals.clear()	# only the open city has any, and it's the one pushed
 		for city_path in city_paths:
@@ -5463,6 +5465,7 @@ class GameMonitor(th.Thread):
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)
+				self.remember_own_cities(save_city_paths)	# only once the server took them, since then they're the player's
 
 				# The open city is the player's now (eg. one they took over), so it's autosaved from now on
 				saved_path = self.bridge.saved_path

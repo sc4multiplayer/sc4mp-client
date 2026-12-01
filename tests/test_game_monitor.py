@@ -43,6 +43,9 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(tile["city_name"], "Llamaville")
 		self.assertEqual(tile["hashcode"], harness.md5(path))
 
+		# Its deals are kept as the player's (see `GameMonitor.own_city_views`)
+		self.assertIn((harness.DEFAULT_REGION.lower(), (4, 4)), self.game_monitor.own_city_views)
+
 		# So it's the player's, and the DLL autosaves it from now on
 		message = self.dll.wait_for("autosave", path=str(path))
 		self.assertIsNotNone(message, self.dll.messages)
@@ -101,6 +104,25 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# Bob's city isn't pushed back as if the player had saved it
 		self.assertEqual(self.server.tile(12, 12)["owner"], harness.hash_user_id("bob"))
+
+
+	def test_refused_city_isnt_remembered(self):
+		"""A city the server refuses isn't the player's, so its deals aren't kept as theirs (see `GameMonitor.own_city_views`)."""
+
+		path = launcher.local_savegame_path(8, 4)
+
+		# Carol's city (not Bob's, who may have his one city in the region already), once the launcher has it
+		savegame = harness.make_savegame(self.server.savegame_path(8, 4), self.temporary_directory() / "city.sc4", city="Carolville", mayor="Carol", date=2)
+		self.assertEqual(self.server.push("carol", [savegame]), "ok")
+		self.assertTrue(harness.wait_for(lambda: harness.md5(path) == harness.md5(savegame), timeout=40, interval=0.2), "The launcher didn't download the other player's city.")
+
+		# The player saves it anyway
+		self.dll.send(type="pre_save", name="Carolville")
+		harness.make_savegame(path, path, city="Carolville", mayor="Alice", date=3)
+		self.dll.send(type="saved", name="Carolville", path=str(path))
+
+		self.assertIsNotNone(self.dll.wait_for("alert", text_start="Save push failed! "), self.dll.messages)
+		self.assertNotIn((harness.DEFAULT_REGION.lower(), (8, 4)), self.game_monitor.own_city_views)
 
 
 	def test_save_not_pushed_yet_isnt_replaced(self):

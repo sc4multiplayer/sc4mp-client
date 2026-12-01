@@ -1,11 +1,12 @@
 """What the game monitor tells the player and the SC4MP DLL about their neighbours: the deals a neighbour made or cancelled with the
 open city, and which savegame the open city's next push started from. These don't need a server or the game."""
 
+import hashlib
 import struct
 import tempfile
 import types
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 import launcher
@@ -114,6 +115,34 @@ class OwnDealsTest(unittest.TestCase):
 
 		self.assertEqual(loaded, {("plains", (20, 16)): {"neighborDeals": [[deal(SELL_POWER, (24, 16), (20, 16))]]}})
 		self.assertEqual(other, {})	# each server's cities are its own
+
+
+	def test_only_own_cities_are_remembered(self):
+		"""Loading another mayor's city doesn't keep its deals as the player's, so taking it over later doesn't make every deal its old
+		mayor made since news to the player."""
+
+		alpha = {"tileXLocation": 20, "tileYLocation": 16, "citySizeX": 4, "neighborDeals": [[deal(SELL_POWER, (24, 16), (20, 16))]], "pendingConnections": None}
+		owners = {"City - Alpha.sc4": hashlib.sha256(b"alice").hexdigest()[:32], "City - Bravo.sc4": hashlib.sha256(b"bob").hexdigest()[:32]}
+
+		monitor = game_monitor(own_city_views={}, server=types.SimpleNamespace(server_id="test-server", user_id="alice", regions=[]), bridge=types.SimpleNamespace(connected=lambda: True))
+		monitor.get_city_entry = lambda path: {"owner": owners[PureWindowsPath(path).name]}
+		for name in ("show_loaded_neighbor_changes", "is_own"):
+			setattr(monitor, name, types.MethodType(getattr(GameMonitor, name), monitor))
+
+		with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory), mock.patch.object(launcher.sc4mpclient, "SC4Savegame") as savegame:
+			(Path(directory) / "_Database").mkdir()
+			(Path(directory) / "Regions" / "Plains").mkdir(parents=True)	# no neighbours, so nothing is told
+			savegame.return_value.__enter__.return_value.get_SC4ReadRegionalCity.return_value = alpha
+
+			# Bob's city
+			monitor.loaded_city_path = "C:\\Regions\\Plains\\City - Bravo.sc4"
+			monitor.show_loaded_neighbor_changes()
+			self.assertEqual(monitor.own_city_views, {})
+
+			# The player's own
+			monitor.loaded_city_path = "C:\\Regions\\Plains\\City - Alpha.sc4"
+			monitor.show_loaded_neighbor_changes()
+			self.assertEqual(monitor.own_city_views, {("plains", (20, 16)): alpha})
 
 
 class SyncedCopyTest(unittest.TestCase):

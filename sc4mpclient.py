@@ -5972,7 +5972,11 @@ class GameBridge(th.Thread):
 			self.city = name
 			self.open_city_path = text('path') or None
 			self.game_monitor.show_city(name)
-			self.game_monitor.set_loaded_hashcode(text('path'))
+			# On its own, so the warnings below still come if the savegame can't be read
+			try:
+				self.game_monitor.set_loaded_hashcode(text('path'))
+			except Exception as e:
+				show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
 			self.game_monitor.loaded_city_path = text('path') or None	# the game monitor tells the player what the neighbours did since the city was saved
 			self.guard(text('path'), name)
 

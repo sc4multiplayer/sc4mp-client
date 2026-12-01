@@ -1,7 +1,9 @@
 """What the game monitor tells the player and the SC4MP DLL about their neighbours: the deals a neighbour made or cancelled with the
 open city, and which savegame the open city's next push started from. These don't need a server or the game."""
 
+import contextlib
 import hashlib
+import io
 import struct
 import tempfile
 import threading
@@ -445,6 +447,32 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		setattr(self.monitor, "update_open_city_key", types.MethodType(GameMonitor.update_open_city_key, self.monitor))
 		self.monitor.update_open_city_key("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4")
 		self.assertEqual(self.monitor.open_city_key, ("plains", (20, 20)))
+
+
+class CityLoadedTest(unittest.TestCase):
+	"""What the launcher does when the SC4MP DLL says the game loaded a city."""
+
+
+	def setUp(self):
+
+		self.game_monitor = mock.Mock()
+		self.bridge = types.SimpleNamespace(game_monitor=self.game_monitor, guard=mock.Mock())
+		self.bridge.handle = types.MethodType(launcher.sc4mpclient.GameBridge.handle, self.bridge)
+
+
+	def load(self, path="C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4"):
+
+		with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+			self.bridge.handle({"type": "city_loaded", "name": "Alpha", "path": path})
+
+
+	def test_warned_when_the_savegame_cant_be_read(self):
+		"""The player is still warned that the city belongs to another mayor."""
+
+		self.game_monitor.set_loaded_hashcode.side_effect = OSError("unreadable")
+		self.load()
+
+		self.bridge.guard.assert_called_once_with("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4", "Alpha")
 
 
 if __name__ == "__main__":

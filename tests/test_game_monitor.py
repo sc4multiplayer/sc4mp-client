@@ -164,6 +164,41 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertFalse(game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}"))
 
 
+	def test_older_copy_isnt_downloaded(self):
+		"""A download never takes a city back in game time, so an older copy from the server can't undo what the player built since."""
+
+		directory = self.temporary_directory()
+		region_path = directory / "Regions" / harness.DEFAULT_REGION
+		region_path.mkdir(parents=True)
+		template = self.server.savegame_path(16, 16)
+		path = harness.make_savegame(template, region_path / "City - Alpacaville.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=2451600)
+
+		def server_copy(date):
+			copy = harness.make_savegame(template, directory / "server.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=date)
+			cache_path = directory / "_Cache" / harness.md5(copy)
+			cache_path.parent.mkdir(exist_ok=True)
+			shutil.copy(copy, cache_path)
+			return cache_path
+
+		# The player saved it on that day, so the launcher noted its date
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
+			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
+		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
+		game_monitor.city_dates[path] = game_monitor.get_date(path)
+		self.assertEqual(game_monitor.get_day(path), 2451600)
+
+		# A copy from a day before isn't downloaded
+		saved = harness.md5(path)
+		self.assertFalse(game_monitor.replace_city(region_path, (16, 16), server_copy(2451599), f"{harness.DEFAULT_REGION}/{path.name}"))
+		self.assertEqual(harness.md5(path), saved)
+
+		# A copy from a day after is
+		newer = server_copy(2451601)
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), newer, f"{harness.DEFAULT_REGION}/{path.name}"))
+		self.assertEqual(harness.md5(path), newer.name)
+
+
 class ClaimLimitTest(launcher.LauncherTestCase):
 	"""With its own server, since the player's claims count against the region's limit (one city by default)."""
 

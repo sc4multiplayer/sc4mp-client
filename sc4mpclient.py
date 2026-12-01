@@ -3705,7 +3705,7 @@ class GameMonitor(th.Thread):
 	SAVE_TIMEOUT = 60			# seconds to wait for SC4 to finish writing a save before pushing what it wrote
 	NEIGHBOR_REWRITE_TIME = 60	# seconds after a push in which SC4 may still be rewriting the neighbours of the city that was saved
 	DATE_SUBFILE = "2990c1e5"	# the savegame subfile with the simulation date, which only changes in the city the player saved
-	DATE_SUBFILE_DAY_FROM_END = 17	# where the day number is in it, counted from its end
+	DATE_SUBFILE_DAY_FROM_END = 4	# where the day number is in it, counted from its end (it's the last 4 bytes)
 	SAVED_CITY_WAIT = 3			# seconds without SC4 writing a savegame after which it's taken to be done saving, when it has only written neighbours
 
 
@@ -4104,20 +4104,26 @@ class GameMonitor(th.Thread):
 
 		try:
 			with SC4Savegame(path, error_callback=None) as savegame:
-				return savegame.decompress_subfile(self.DATE_SUBFILE).getvalue()
+				# Reading a subfile also reads a few bytes past its end (see `SC4Savegame.decompress`),
+				# and those bytes differ from one savegame to the next.
+				# So only as many bytes as the subfile's header says it has are kept,
+				# or the day number wouldn't be found and the same date could look different.
+				size = savegame.get_subfile_header(self.DATE_SUBFILE)[2]
+				return savegame.decompress_subfile(self.DATE_SUBFILE).getvalue()[:size]
 		except Exception as e:
 			show_error(e, no_ui=True)
 			return None
 
 
 	def get_day_from_date(self, date: bytes) -> int:
-		"""Returns the day number (a Julian day) in a savegame's simulation date subfile."""
+		"""Returns the day number in a savegame's simulation date subfile.
+		It counts the days since a fixed day long ago, so a later date always has a bigger number."""
 
 		return struct.unpack_from("<L", date, len(date) - self.DATE_SUBFILE_DAY_FROM_END)[0]
 
 
 	def get_day(self, path: Path) -> Optional[int]:
-		"""Returns the day a savegame's simulation is on, as a Julian day, or `None` if it can't be read."""
+		"""Returns the day number a savegame's simulation is on (see `get_day_from_date`), or `None` if it can't be read."""
 
 		date = self.get_date(path)
 		if date is None or len(date) < self.DATE_SUBFILE_DAY_FROM_END:
@@ -4131,11 +4137,9 @@ class GameMonitor(th.Thread):
 		if previous_hashcode is not None:
 			previous_path = Path(SC4MP_LAUNCHPATH) / "_Cache" / previous_hashcode
 			if previous_path.exists():
-				try:
-					with SC4Savegame(previous_path, error_callback=None) as previous:
-						return previous.decompress_subfile(self.DATE_SUBFILE).getvalue()
-				except Exception as e:
-					show_error(e, no_ui=True)
+				date = self.get_date(previous_path)	# read the same way as the new version's date, so the two can be compared
+				if date is not None:
+					return date
 
 		return self.city_dates.get(path)
 

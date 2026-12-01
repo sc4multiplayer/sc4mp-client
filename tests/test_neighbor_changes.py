@@ -323,9 +323,14 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 			def __exit__(self, *args):
 				pass
 			def regions_table(self):
+				test.file_table_requests += 1
 				return file_table
 
-		self.bridge = mock.Mock()
+		test = self
+		self.file_table_requests = 0
+		for path in (self.alpha, self.bravo):
+			path.write_bytes(b"x")
+		self.bridge = mock.Mock(saving=False, open_city_path="C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4")
 		self.monitor = game_monitor(
 			server=types.SimpleNamespace(server_id="test-server", regions=[region_path], socket=Socket),
 			event_listener=types.SimpleNamespace(pop=lambda event_type: None),
@@ -340,7 +345,9 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 			pending_downloads=[],
 			resync=False,
 			download_retry_time=None,
+			save_start_time=None,
 			DOWNLOAD_RETRY_DELAY=0,
+			SAVE_TIMEOUT=GameMonitor.SAVE_TIMEOUT,
 		)
 		for name in ("download_cities", "is_open_region_downloaded", "is_open_city"):
 			setattr(self.monitor, name, types.MethodType(getattr(GameMonitor, name), self.monitor))
@@ -350,9 +357,14 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 
 		# Alpha is open in the game, so its savegame can't be replaced
 		self.bravo_result = True
+		self.replaced = []
 		def replace_city(region_path, coords, cache_path, relpath):
+			self.replaced.append(coords)
 			if coords == (20, 20):
-				raise PermissionError("open in the game")
+				if self.monitor.open_city_key == ("plains", (20, 20)):
+					raise PermissionError("open in the game")
+				self.monitor.cities[self.alpha] = cache_path.name
+				return True
 			if isinstance(self.bravo_result, Exception):
 				raise self.bravo_result
 			if self.bravo_result:
@@ -446,6 +458,40 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		setattr(self.monitor, "update_open_city_key", types.MethodType(GameMonitor.update_open_city_key, self.monitor))
 		self.monitor.update_open_city_key("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4")
 		self.assertEqual(self.monitor.open_city_key, ("plains", (20, 20)))
+
+
+	def test_not_while_saving(self):
+		"""Downloads wait while the game saves, since SC4 may be writing the open city's savegame under a new name."""
+
+		self.bridge.saving = True
+		self.monitor.save_start_time = time.time()
+		self.download()
+		self.assertEqual(self.replaced, [])
+		self.assertEqual(len(self.monitor.pending_downloads), 2)
+
+		# Once the save is done, they go through
+		self.bridge.saving = False
+		self.monitor.download_cities()
+		self.assertIn((24, 20), self.replaced)
+
+
+	def test_open_city_savegame_missing(self):
+		"""When the open city's savegame isn't there (eg. SC4 is saving it under a new name), a neighbour is tried again later,
+		quietly, instead of being put in place without the game being told what it changed."""
+
+		self.alpha.unlink()
+		with mock.patch.object(launcher.sc4mpclient, "show_error") as show_error:
+			self.download()
+		show_error.assert_not_called()
+		self.assertEqual(self.replaced, [])
+		self.assertEqual(self.synced(), [])
+		self.assertIn((24, 20), [event["coords"] for event in self.monitor.pending_downloads])
+
+		# Once it's there again, the neighbour goes through
+		self.alpha.write_bytes(b"saved")
+		self.monitor.download_cities()
+		self.assertIn((24, 20), self.replaced)
+		self.assertEqual(self.synced(), ["alpha-server"])
 
 
 class CityLoadedTest(unittest.TestCase):

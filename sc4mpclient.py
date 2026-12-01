@@ -3774,6 +3774,7 @@ class GameMonitor(th.Thread):
 		self.pending_downloads: list[dict] = []
 		self.resync = False
 		self.download_retry_time = None
+		self.save_start_time = None	# when the game last started saving
 
 		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
 		self.loaded_city_path = None
@@ -4302,6 +4303,11 @@ class GameMonitor(th.Thread):
 			self.resync = False
 			return
 
+		# Not while the game is saving: the open city's savegame may not be there yet, since SC4 renames it when it first saves it.
+		# What was saved is read once the save is done. Only for as long as a save can take, in case its end is never reported.
+		if self.bridge.connected() and self.bridge.saving and self.save_start_time is not None and time.time() - self.save_start_time < self.SAVE_TIMEOUT:
+			return
+
 		if not (self.pending_downloads or self.resync):
 			return
 		if self.download_retry_time is not None and time.time() < self.download_retry_time:
@@ -4390,6 +4396,13 @@ class GameMonitor(th.Thread):
 					with SC4Savegame(cache_path, error_callback=None) as savegame:
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
+
+				# The open city's savegame is read to tell what a neighbour changed in it,
+				# and it isn't there for a moment while SC4 saves it under a new name, so it's tried again later
+				open_path = self.bridge.open_city_path
+				if open_path and PureWindowsPath(open_path).parent.name.lower() == region.lower() and not (regions_path / region / PureWindowsPath(open_path).name).exists():
+					raise PermissionError(f'"{PureWindowsPath(open_path).name}", the savegame of the city open in game, isn\'t there (eg. the game is saving it).')
+
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
@@ -4831,6 +4844,7 @@ class GameMonitor(th.Thread):
 
 		with self.hashcodes_lock:
 			self.save_base_hashcodes = dict(self.loaded_hashcodes)
+		self.save_start_time = time.time()
 
 
 	def show_city(self, name: str | None) -> None:

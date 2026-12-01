@@ -4229,7 +4229,8 @@ class GameMonitor(th.Thread):
 		self.report("", "Refreshing...")
 		self.set_overlay_state("refreshing")
 
-		if sc4mp_ui:
+		# With the SC4MP DLL connected, the refresh shows in the game's chat panel instead of in a window over the game
+		if sc4mp_ui and not self.bridge.connected():
 			regions_refresher_ui = RegionsRefresherUI(self.server)
 			regions_refresher_ui.worker.run()
 			try:
@@ -4237,8 +4238,9 @@ class GameMonitor(th.Thread):
 			except Exception:
 				pass
 		else:
-			regions_refresher = RegionsRefresher(None, self.server)
+			regions_refresher = RegionsRefresher(None, self.server, bridge=self.bridge)
 			regions_refresher.run()
+			self.bridge.progress("")	# the progress line goes again, and the panel's title bar says the regions were refreshed
 
 		# All savegames now match the server's
 		self.cities = self.get_cities()
@@ -6286,12 +6288,13 @@ class GameLauncher(th.Thread):
 class RegionsRefresher(th.Thread):
 
 
-	def __init__(self, ui, server):
+	def __init__(self, ui, server, bridge=None):
 
 		th.Thread.__init__(self)
 
 		self.ui = ui
 		self.server = server
+		self.bridge = bridge	# when given, the progress is also sent to the game's chat panel
 
 		self.setDaemon(True)
 
@@ -6481,6 +6484,8 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar.start(2)
 			self.ui.progress_bar['mode'] = "indeterminate"
 			self.ui.progress_bar['maximum'] = 100
+		if self.bridge is not None:
+			self.bridge.progress(text)
 		print(prefix + text)
 		#time.sleep(1) # for testing
 
@@ -6493,6 +6498,8 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar['mode'] = "determinate"
 			self.ui.progress_bar['value'] = value
 			self.ui.progress_bar['maximum'] = maximum
+		if self.bridge is not None:
+			self.bridge.progress(text)
 		print(text)
 
 

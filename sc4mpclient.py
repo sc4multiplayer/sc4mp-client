@@ -6029,16 +6029,24 @@ class GameBridge(th.Thread):
 
 
 	def claim_established(self, path: str, name: str) -> None:
-		"""Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then autosaves it (see `autosave`). Not one another mayor has claimed. Checked in the background, since it asks the server."""
+		"""Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then autosaves it (see `autosave`). Not one another mayor has claimed, nor one in a region where the player is at the claim limit, since the server would refuse every save. Checked in the background, since it asks the server."""
 
 		if not path:
 			return	# an older DLL, which doesn't send the savegame's path
+
+		def limit_reached(entry):
+			try:
+				return self.game_monitor.is_claim_limit_reached(path, entry)
+			except Exception as e:
+				show_error(f"Unable to check the claim limit of the city the player established.\n\n{e}", no_ui=True)
+				return False	# like `guard`, so a failed check doesn't keep the player's city from being claimed
 
 		def check():
 
 			# A city established on a tile that had no savegame (eg. in a region without placeholder cities) has none until it's first saved. Then no other mayor can have claimed it
 			if not (Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name).exists():
-				self.autosave(path, now=True)
+				if not limit_reached(None):
+					self.autosave(path, now=True)
 				return
 
 			try:
@@ -6047,7 +6055,7 @@ class GameBridge(th.Thread):
 			except Exception as e:
 				show_error(f"Unable to check who owns the city the player established.\n\n{e}", no_ui=True)
 				return
-			if owner is None:
+			if owner is None and not limit_reached(entry):
 				self.autosave(path, now=True)
 
 		th.Thread(target=check, daemon=True).start()

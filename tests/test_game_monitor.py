@@ -153,12 +153,17 @@ class ClaimLimitTest(launcher.LauncherTestCase):
 		cls.addClassCleanup(cls.dll.close)
 
 
-	def test_warned_at_the_claim_limit(self):
+	def claim_first_city(self):
+		"""The player's one city in the region, the same in every test, so it doesn't matter which runs first."""
 
-		# The player's one city in the region
 		savegame = harness.make_savegame(self.server.savegame_path(0, 0), self.temporary_directory() / "city.sc4", city="Firstville", mayor="Alice", date=2)
 		self.assertEqual(self.server.push(self.joined_server.user_id, [savegame]), "ok")
 		shutil.copy(savegame, launcher.local_savegame_path(0, 0))	# as the player saved it
+
+
+	def test_warned_at_the_claim_limit(self):
+
+		self.claim_first_city()
 
 		# Their own city isn't warned about
 		self.dll.send(type="city_loaded", name="Firstville", path=str(launcher.local_savegame_path(0, 0)))
@@ -169,6 +174,21 @@ class ClaimLimitTest(launcher.LauncherTestCase):
 		alert = self.dll.wait_for("alert", title="Claim Limit Reached")
 		self.assertIsNotNone(alert, self.dll.messages)
 		self.assertIn("(1 city)", alert["text"])
+
+
+	def test_established_city_isnt_saved_at_the_claim_limit(self):
+		"""A city the player founds at the claim limit isn't saved to claim it, since the server would refuse it, and every autosave after."""
+
+		self.claim_first_city()
+
+		# On an empty tile with a savegame, and on one without (see `test_city_on_a_tile_without_savegame_is_saved_to_claim_it`)
+		path = launcher.local_savegame_path(16, 4)
+		new_path = path.parent / "City - New City.sc4"
+		self.dll.send(type="city_established", name="Newville", path=str(path))
+		self.dll.send(type="city_established", name="New City", path=str(new_path))
+
+		self.assertIsNone(self.dll.wait_for("autosave", path=str(path), timeout=5), self.dll.messages)
+		self.assertIsNone(self.dll.wait_for("autosave", path=str(new_path), timeout=1), self.dll.messages)
 
 
 if __name__ == "__main__":

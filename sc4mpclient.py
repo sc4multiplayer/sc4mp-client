@@ -4377,10 +4377,11 @@ class GameMonitor(th.Thread):
 			except Exception as e:
 				show_error(f"An error occurred while downloading a city saved by another mayor.\n\n{e}", no_ui=True)
 
-		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it. Once, not again when replacing it is retried
-		if self.open_city_key in self.synced_hashcodes and self.synced_hashcodes[self.open_city_key] != self.sent_synced_hashcode:
-			self.sent_synced_hashcode = self.synced_hashcodes[self.open_city_key]
-			self.bridge.synced(self.sent_synced_hashcode)
+		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it. Once, not again when replacing it is retried. Read once, since the bridge thread removes it when the SC4MP DLL confirms it
+		synced_hashcode = self.synced_hashcodes.get(self.open_city_key)
+		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode:
+			self.sent_synced_hashcode = synced_hashcode
+			self.bridge.synced(synced_hashcode)
 
 
 	def update_chat(self):

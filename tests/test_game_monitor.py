@@ -43,14 +43,16 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(tile["city_name"], "Llamaville")
 		self.assertEqual(tile["hashcode"], harness.md5(path))
 
-		# Its deals are kept as the player's (see `GameMonitor.own_city_views`)
-		self.assertIn((harness.DEFAULT_REGION.lower(), (4, 4)), self.game_monitor.own_city_views)
-
 		# So it's the player's, and the DLL autosaves it from now on
 		message = self.dll.wait_for("autosave", path=str(path))
 		self.assertIsNotNone(message, self.dll.messages)
 		self.assertEqual(message["minutes"], 15)
 		self.assertFalse(message["now"])
+
+		# Its deals are kept as the player's (see `GameMonitor.own_city_views`).
+		# Checked after the autosave message, which comes after they're kept,
+		# while the "Saved successfully" message comes before.
+		self.assertIn((harness.DEFAULT_REGION.lower(), (4, 4)), self.game_monitor.own_city_views)
 
 
 	def test_established_city_is_saved_to_claim_it(self):

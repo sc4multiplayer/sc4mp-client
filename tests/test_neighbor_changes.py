@@ -488,6 +488,14 @@ class CityLoadedTest(unittest.TestCase):
 		self.assertEqual(self.game_monitor.live_deals, {})
 
 
+	def test_confirmation_can_be_asked_again(self):
+		"""The server copy the SC4MP DLL was last asked to confirm is forgotten, so it's asked again for the city loaded now."""
+
+		self.game_monitor.sent_synced_hashcode = "synced"
+		self.load()
+		self.assertIsNone(self.game_monitor.sent_synced_hashcode)
+
+
 class LiveDealsTest(unittest.TestCase):
 
 

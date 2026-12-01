@@ -5981,6 +5981,7 @@ class GameBridge(th.Thread):
 			except Exception as e:
 				show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
 			self.game_monitor.live_deals.clear()	# they were the city open before
+			self.game_monitor.sent_synced_hashcode = None	# so the same server copy can be confirmed again if the city gets it once more (eg. after reloading it)
 			self.game_monitor.loaded_city_path = text('path') or None	# the game monitor tells the player what the neighbours did since the city was saved
 			self.guard(text('path'), name)
 

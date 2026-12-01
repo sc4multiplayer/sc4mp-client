@@ -3774,6 +3774,7 @@ class GameMonitor(th.Thread):
 		self.pending_downloads: list[dict] = []
 		self.resync = False
 		self.download_retry_time = None
+		self.deferred_downloads: list[dict] = []	# downloads of the open city, held back until the game closes it (see `download_cities`)
 		self.save_start_time = None	# when the game last started saving
 
 		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
@@ -4303,6 +4304,12 @@ class GameMonitor(th.Thread):
 			self.resync = False
 			return
 
+		# A download of the open city is held back until the game closes it (see below), then it goes through
+		for event in list(self.deferred_downloads):
+			if self.open_city_key != (event['region'].lower(), tuple(event['coords'])):
+				self.deferred_downloads.remove(event)
+				self.pending_downloads.append(event)
+
 		# Not while the game is saving: the open city's savegame may not be there yet, since SC4 renames it when it first saves it.
 		# What was saved is read once the save is done. Only for as long as a save can take, in case its end is never reported.
 		if self.bridge.connected() and self.bridge.saving and self.save_start_time is not None and time.time() - self.save_start_time < self.SAVE_TIMEOUT:
@@ -4397,6 +4404,18 @@ class GameMonitor(th.Thread):
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
 
+				# A new server copy of the open city. Its savegame can't be replaced while SC4 has it open,
+				# and trying again and again would read every savegame in the region each time.
+				# So it's noted here, and the download is held back until the game closes the city.
+				# The game gets what changed in it from the neighbours' downloads, and confirms it once it has (see `confirm_synced`).
+				# If the player saves the city first, their save is pushed, and the guards in `replace_city` keep it.
+				open_city_key = self.open_city_key	# read once, since the bridge thread changes it when the game loads or exits a city
+				if open_city_key == (region.lower(), tuple(coords)):
+					if self.loaded_hashcodes.get(open_city_key) != cache_path.name:
+						self.synced_hashcodes[open_city_key] = cache_path.name
+					self.defer_download({'region': region, 'coords': tuple(coords), 'filename': entry[2].partition("/")[2]})
+					continue
+
 				# The open city's savegame is read to tell what a neighbour changed in it,
 				# and it isn't there for a moment while SC4 saves it under a new name, so it's tried again later
 				open_path = self.bridge.open_city_path
@@ -4406,10 +4425,6 @@ class GameMonitor(th.Thread):
 				connections = self.get_new_connections(regions_path / region, coords, cache_path)
 				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
-				# A new server copy of the open city: noted before replacing it, since that fails while SC4 has it open.
-				# The game gets what changed in it from the neighbours' downloads, and confirms it once it has (see `confirm_synced`).
-				if self.open_city_key == (region.lower(), tuple(coords)) and self.loaded_hashcodes.get(self.open_city_key) != cache_path.name:
-					self.synced_hashcodes[self.open_city_key] = cache_path.name
 				if not self.replace_city(regions_path / region, coords, cache_path, entry[2]):
 					continue	# kept the local savegame (eg. it has changes that couldn't be pushed), so the game and the player don't get what the download changed
 				if not self.is_open_city(region, coords):
@@ -4438,6 +4453,16 @@ class GameMonitor(th.Thread):
 		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode and self.is_open_region_downloaded(open_city_key[0], entries, synced_hashcode):
 			self.sent_synced_hashcode = synced_hashcode
 			self.bridge.synced(synced_hashcode)
+
+
+	def defer_download(self, event: dict) -> None:
+		"""Holds back the download of the open city (`event`, like a `save` event) until the game closes it.
+		Only the last one per tile is kept, since the server's latest copy is downloaded then anyway."""
+
+		for other in list(self.deferred_downloads):
+			if (other['region'].lower(), tuple(other['coords'])) == (event['region'].lower(), tuple(event['coords'])):
+				self.deferred_downloads.remove(other)
+		self.deferred_downloads.append(event)
 
 
 	def is_open_city(self, region: str, coords: tuple) -> bool:

@@ -345,11 +345,12 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 			pending_downloads=[],
 			resync=False,
 			download_retry_time=None,
+			deferred_downloads=[],
 			save_start_time=None,
 			DOWNLOAD_RETRY_DELAY=0,
 			SAVE_TIMEOUT=GameMonitor.SAVE_TIMEOUT,
 		)
-		for name in ("download_cities", "is_open_region_downloaded", "is_open_city"):
+		for name in ("download_cities", "is_open_region_downloaded", "is_open_city", "defer_download"):
 			setattr(self.monitor, name, types.MethodType(getattr(GameMonitor, name), self.monitor))
 		self.monitor.get_new_connections = lambda *args: None
 		self.monitor.get_removed_connections = lambda *args: None
@@ -458,6 +459,27 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		setattr(self.monitor, "update_open_city_key", types.MethodType(GameMonitor.update_open_city_key, self.monitor))
 		self.monitor.update_open_city_key("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4")
 		self.assertEqual(self.monitor.open_city_key, ("plains", (20, 20)))
+
+
+	def test_open_city_is_replaced_once_closed(self):
+		"""The open city's savegame isn't replaced while SC4 has it open, nor tried again and again, only once the game closes it."""
+
+		self.download()
+		self.assertEqual(self.replaced, [(24, 20)])
+		self.assertEqual(self.synced(), ["alpha-server"])	# the game still confirms it has what the neighbours changed
+
+		# Nothing is tried again while the city stays open, so no savegame is read again
+		requests = self.file_table_requests
+		self.monitor.download_cities()
+		self.assertEqual(self.file_table_requests, requests)
+		self.assertEqual(self.replaced, [(24, 20)])
+
+		# Once the game closes it, it's replaced
+		self.monitor.open_city_key = None
+		self.monitor.download_cities()
+		self.assertEqual(self.replaced, [(24, 20), (20, 20)])
+		self.assertEqual(self.monitor.cities[self.alpha], "alpha-server")
+		self.assertEqual(self.monitor.deferred_downloads, [])
 
 
 	def test_not_while_saving(self):

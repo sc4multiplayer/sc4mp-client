@@ -2114,6 +2114,7 @@ class ServerList(th.Thread):
 		self.end = False
 		self.ended = False
 		self.pause = False
+		self.minimised = False
 
 		self.servers: dict[str:Server] = {}
 
@@ -2202,6 +2203,8 @@ class ServerList(th.Thread):
 			#	show_error("Error deleting temporary server list files.", no_ui=True)
 
 			print("Fetching servers...")
+
+			ServerPinger(self).start()
 
 			while self.end == False:
 
@@ -2805,13 +2808,6 @@ class ServerFetcher(th.Thread):
 				except Exception as e:
 					raise ClientException("Unable to add server to server list.") from e
 
-				#print("- starting server pinger...")
-
-				try:
-					ServerPinger(self.parent, self.server).start()
-				except Exception as e:
-					raise ClientException("Unable to start server pinger.") from e
-
 				#print("- fetching server list...")
 
 				try:
@@ -2854,14 +2850,14 @@ class ServerFetcher(th.Thread):
 
 
 class ServerPinger(th.Thread):
+	"""Pings the online servers of a server list in turn, about one a second, so each one's ping is updated about every `len(servers) + 1` seconds. One thread for the whole list, instead of one for every server."""
 
 
-	def __init__(self, parent, server):
+	def __init__(self, parent):
 
 		th.Thread.__init__(self)
 
 		self.parent = parent
-		self.server = server
 
 		self.setDaemon(True)
 
@@ -2873,12 +2869,24 @@ class ServerPinger(th.Thread):
 			set_thread_name("SpThread")
 
 			while not self.parent.end:
-				time.sleep(len(self.parent.servers) + 1)
-				if not self.parent.pause:
-					ping = self.server.ping()
-					if ping != None:
-						self.server.stat_ping = ping #int((self.server.stat_ping + ping) / 2)
-						sc4mp_servers_database[self.server.server_id]["stat_ping"] = ping
+				time.sleep(1)
+				for server in list(self.parent.servers.values()):
+					# Offline servers are only in the list from the database
+					if "Online" not in server.categories:
+						continue
+					time.sleep(1)
+					if self.parent.end:
+						break
+					# Nobody sees the ping column while the launcher is hidden (eg. while the game is running) or minimised
+					if not self.parent.pause and not self.parent.minimised:
+						# So one server's error doesn't stop the pings of the others
+						try:
+							ping = server.ping()
+							if ping != None:
+								server.stat_ping = ping #int((server.stat_ping + ping) / 2)
+								sc4mp_servers_database[server.server_id]["stat_ping"] = ping
+						except Exception as e:
+							show_error(f"Unable to ping {server.host}:{server.port}.\n\n{e}", no_ui=True)
 
 		except Exception as e:
 
@@ -5839,6 +5847,12 @@ class UI(tk.Tk):
 		self.bind("<F7>", lambda event:self.SC4_settings())
 
 
+		# Window bindings
+
+		self.bind("<Unmap>", self.unmap)
+		self.bind("<Map>", self.map)
+
+
 		# Menu
 
 		menu = Menu(self)
@@ -5989,6 +6003,23 @@ class UI(tk.Tk):
 		except Exception as e:
 			pass
 			#show_error(e, no_ui = True)
+
+
+	def unmap(self, event):
+		# Minimised, so the server list's servers don't need pinging (the window's widgets send this too, so only the window's own counts)
+		if event.widget is self:
+			try:
+				self.server_list.worker.minimised = True
+			except Exception as e:
+				pass
+
+
+	def map(self, event):
+		if event.widget is self:
+			try:
+				self.server_list.worker.minimised = False
+			except Exception as e:
+				pass
 
 
 class GeneralSettingsUI(tk.Toplevel):

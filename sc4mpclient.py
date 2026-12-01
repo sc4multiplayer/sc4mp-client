@@ -4766,7 +4766,7 @@ class GameMonitor(th.Thread):
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
 			return False
 
-		# Never go back in a city's game time: a savegame this launcher pushed is only replaced by one from the same day or later, so an older copy from the server can't undo what the player built since
+		# Never go back in a city's game time: a savegame whose date this launcher noted when it changed (one the player saved, or a neighbour SC4 rewrote, which keeps its date) is only replaced by one from the same day or later, so an older copy from the server can't undo what the player built since
 		day = self.get_day(cache_path)
 		for city_path in city_paths:
 			pushed_date = self.city_dates.get(city_path)
@@ -5127,7 +5127,7 @@ class GameMonitor(th.Thread):
 
 
 	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path):
-		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile)`, with the deals as types from the open city's side. Deals the open city had when it was loaded or last pushed (eg. ones its mayor made), or that were added to it live, aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
+		"""The deals with the city open in game that a downloaded savegame (at `cache_path`) has and its local copy at `coords` doesn't, and those its local copy has and it doesn't, as `(added, removed, open city's tile, open city's size, neighbour's size)`, with the deals as types from the open city's side. Deals the open city had when it was loaded or last pushed (eg. ones its mayor made), or that were added to it live, aren't new, and ones it doesn't have (eg. ones its mayor cancelled) aren't cancelled. `None` if nothing changed, no city in that region is open, or anything can't be read."""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():

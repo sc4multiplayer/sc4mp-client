@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 1
+          fetch-depth: 0  # the whole history, for git log and git blame
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -72,7 +72,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.ref }}
-          fetch-depth: 1
+          fetch-depth: 0  # the whole history, for git log and git blame
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -83,9 +83,11 @@ jobs:
             Review: ${{ github.event.review.id }} by ${{ github.event.review.user.login }}
 
             ${{ github.event.review.user.login }} reviewed this pull request, which Claude made.
-            Read the pull request (gh pr view, gh pr diff), the review and its comments
+            Before changing anything, gather as much context as you need: read CLAUDE.md and follow it, the pull request and its
+            discussion (gh pr view --comments, gh pr diff), the review and its comments
             (gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews/${{ github.event.review.id }}
-            and .../reviews/${{ github.event.review.id }}/comments), and any CLAUDE.md in the repository.
+            and .../reviews/${{ github.event.review.id }}/comments), the issue it closes, the code involved and the code that calls it,
+            the documentation, the tests and the git history of the lines in question (git log, git blame).
             Then do what the review asks: make the changes on this branch following the repository's existing conventions,
             commit and push them, and reply to each comment saying what you changed, or answer it if it's a question.
             If something is unclear or you disagree, say so in a reply instead of guessing.
@@ -93,4 +95,4 @@ jobs:
           # Only what answering a review needs, and a cap on how much one review can do, to keep usage down
           claude_args: |
             --max-turns 30
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*)"

@@ -15,6 +15,10 @@ This is the SC4MP launcher ("client") of the SimCity 4 Multiplayer Project: the 
 
 These come from the project's owner (kegsmr). Follow them in every change, comment and pull request.
 
+- **Gather context before starting any work.** Read as much as the task needs before changing anything: the code involved and the code
+  that calls it, this file, README.md, CONTRIBUTING.md and other documentation, the issue or PR and its discussion, related issues and PRs,
+  the git history of the lines you're changing (git log, git blame), and the tests. Changes that span repositories (eg. the launcher,
+  the server and the DLL) need the other repositories read too. If something still isn't clear, ask instead of guessing.
 - **Never merge or close pull requests**, and don't close issues either. The owner does that.
 - **Never change version numbers**, and don't suggest any: not in code, PR titles, branch names, release notes or anywhere else. The owner decides them.
 - **Keep changes small and focused.** Change only what the task needs, and follow the code and file structure that's already there.

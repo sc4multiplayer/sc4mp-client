@@ -6413,6 +6413,9 @@ class GameLauncher(th.Thread):
 class RegionsRefresher(th.Thread):
 
 
+	RETRY_DELAY = 5	# seconds to wait before trying again when refreshing fails
+
+
 	def __init__(self, ui, server, bridge=None):
 
 		th.Thread.__init__(self)
@@ -6425,6 +6428,17 @@ class RegionsRefresher(th.Thread):
 
 
 	def run(self):
+
+		# The game monitor also runs this on its own thread (eg. while the game is open),
+		# so that thread gets its name back after, or the log would show its lines as the refresher's
+		previous_thread_name = th.current_thread().name
+		try:
+			self.refresh_regions()
+		finally:
+			th.current_thread().name = previous_thread_name
+
+
+	def refresh_regions(self):
 
 
 		while sc4mp_game_launcher.game_running:
@@ -6600,6 +6614,8 @@ class RegionsRefresher(th.Thread):
 				#	self.ui.withdraw()
 
 				show_error("An error occurred while refreshing regions.\n\n" + str(e), no_ui=True)
+
+				time.sleep(self.RETRY_DELAY)	# so a server that can't be reached isn't asked again and again without a pause
 
 
 	def report(self, prefix, text):

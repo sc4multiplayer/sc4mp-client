@@ -7,6 +7,7 @@ import io
 import struct
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path, PureWindowsPath
@@ -510,6 +511,40 @@ class LiveDealsTest(unittest.TestCase):
 			monitor.show_deal_changes((24, 20), Path("missing.sc4"), [SELL_POWER], [], (20, 20), 4, 4)
 
 		self.assertEqual(monitor.live_deals, {("plains", (20, 20), (24, 20)): {SELL_POWER}})
+
+
+class RegionsRefresherTest(unittest.TestCase):
+
+
+	def test_in_game_refresh_keeps_the_thread_name(self):
+		"""A refresh while the game is open runs on the game monitor's thread, which keeps its name in the log after,
+		and a failed refresh waits a little before trying again."""
+
+		launcher_state = types.SimpleNamespace(game_running=True)
+		tries = []
+
+		class Server:
+			@property
+			def regions(self):
+				tries.append(time.time())
+				if len(tries) == 2:
+					launcher_state.game_running = False	# the player closed the game, so it isn't tried again
+				raise OSError("the server can't be reached")
+
+		refresher = launcher.sc4mpclient.RegionsRefresher(None, Server())
+		refresher.RETRY_DELAY = 0.2
+		thread = threading.current_thread()
+		name = thread.name
+		thread.name = "GmThread"
+		try:
+			with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory), mock.patch.object(launcher.sc4mpclient, "sc4mp_game_launcher", launcher_state, create=True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+				refresher.run()
+			self.assertEqual(thread.name, "GmThread")
+		finally:
+			thread.name = name
+
+		self.assertEqual(len(tries), 2)
+		self.assertGreaterEqual(tries[1] - tries[0], 0.2)
 
 
 if __name__ == "__main__":

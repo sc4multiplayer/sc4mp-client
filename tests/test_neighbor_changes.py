@@ -96,7 +96,7 @@ class OwnDealsTest(unittest.TestCase):
 		"""A deal added live (the neighbour made it) that the player then cancelled and saved isn't one the neighbour can call off
 		later, so it isn't remembered apart once the city is pushed."""
 
-		monitor = game_monitor(live_deals={("C:\\Regions\\Plains\\City - City A.sc4", (20, 16)): {SELL_POWER}}, own_city_views={})
+		monitor = game_monitor(live_deals={("plains", (20, 20), (20, 16)): {SELL_POWER}}, own_city_views={})
 		with tempfile.TemporaryDirectory() as directory, mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory):
 			(Path(directory) / "_Database").mkdir()
 			monitor.remember_own_cities([])
@@ -473,6 +473,35 @@ class CityLoadedTest(unittest.TestCase):
 		self.load()
 
 		self.bridge.guard.assert_called_once_with("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4", "Alpha")
+
+
+	def test_live_deals_are_forgotten(self):
+		"""Deals added live were the city open before, so they're forgotten when the game loads or exits a city."""
+
+		self.game_monitor.live_deals = {("plains", (20, 20), (24, 20)): {SELL_POWER}}
+		self.load()
+		self.assertEqual(self.game_monitor.live_deals, {})
+
+		self.game_monitor.live_deals = {("plains", (20, 20), (24, 20)): {SELL_POWER}}
+		with contextlib.redirect_stdout(io.StringIO()):
+			self.bridge.handle({"type": "city_exited", "name": "Alpha"})
+		self.assertEqual(self.game_monitor.live_deals, {})
+
+
+class LiveDealsTest(unittest.TestCase):
+
+
+	def test_kept_by_tile(self):
+		"""A deal added live is kept by the open city's region and tile, not its savegame's name,
+		which SC4 changes when it first saves a city, so the deal is still known after."""
+
+		monitor = game_monitor(live_deals={}, bridge=mock.Mock(open_city_path="C:\\SimCity 4\\Regions\\Plains\\(020-020) - Alpha - Alice.sc4"))
+		setattr(monitor, "show_deal_changes", types.MethodType(GameMonitor.show_deal_changes, monitor))
+		monitor.DEAL_AMOUNT_TEXTS = GameMonitor.DEAL_AMOUNT_TEXTS
+		with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+			monitor.show_deal_changes((24, 20), Path("missing.sc4"), [SELL_POWER], [], (20, 20), 4, 4)
+
+		self.assertEqual(monitor.live_deals, {("plains", (20, 20), (24, 20)): {SELL_POWER}})
 
 
 if __name__ == "__main__":

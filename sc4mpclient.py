@@ -3756,7 +3756,7 @@ class GameMonitor(th.Thread):
 		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
 		self.loaded_city_path = None
 
-		# Deals added to the open city live, by its savegame and the neighbour's tile, as types from its side
+		# Deals added to the open city live, by its region (in lower case), its tile and the neighbour's tile, as types from its side
 		self.live_deals: dict[tuple, set[int]] = {}
 
 		# The region view of each of the player's own cities as they pushed or loaded it last, by region (in lower case) and tile. The server writes neighbours' changes into the player's own cities, which auto-refresh then downloads, so the savegame on disk may already have deals the player hasn't been told about. Their deals are kept between launches (see `load_own_city_deals`)
@@ -5240,7 +5240,7 @@ class GameMonitor(th.Thread):
 		neighbor_size = new_region_view["citySizeX"]
 		new_deals = self.get_deals_with(new_region_view, city_coords, coords, city_size, neighbor_size)
 		own_city = self.own_city_views.get((region_path.name.lower(), city_coords), open_city)
-		own_deals = self.get_deals_with(own_city, city_coords, coords, city_size, neighbor_size) | self.live_deals.get((open_path, tuple(coords)), set())
+		own_deals = self.get_deals_with(own_city, city_coords, coords, city_size, neighbor_size) | self.live_deals.get((region_path.name.lower(), city_coords, tuple(coords)), set())
 		added = sorted(new_deals - old_deals - own_deals)
 		removed = sorted((old_deals - new_deals) & own_deals)
 		if not added and not removed:
@@ -5286,10 +5286,13 @@ class GameMonitor(th.Thread):
 		text = " ".join(lines)
 		print(f"- {text}")
 
-		# Deals added live aren't in the open city's savegame until it's saved, so remember them, so they can be cancelled live too
-		live_deals = self.live_deals.setdefault((self.bridge.open_city_path, tuple(coords)), set())
-		live_deals.update(added)
-		live_deals.difference_update(removed)
+		# Deals added live aren't in the open city's savegame until it's saved, so remember them, so they can be cancelled live too.
+		# By region and tiles, not by the savegame's name, which SC4 changes when it first saves a city.
+		open_path = self.bridge.open_city_path
+		if open_path:
+			live_deals = self.live_deals.setdefault((PureWindowsPath(open_path).parent.name.lower(), tuple(city_coords), tuple(coords)), set())
+			live_deals.update(added)
+			live_deals.difference_update(removed)
 
 		if self.bridge.connected():
 			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, city_size, neighbor_size, loaded)
@@ -5977,6 +5980,7 @@ class GameBridge(th.Thread):
 				self.game_monitor.set_loaded_hashcode(text('path'))
 			except Exception as e:
 				show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
+			self.game_monitor.live_deals.clear()	# they were the city open before
 			self.game_monitor.loaded_city_path = text('path') or None	# the game monitor tells the player what the neighbours did since the city was saved
 			self.guard(text('path'), name)
 
@@ -5991,6 +5995,7 @@ class GameBridge(th.Thread):
 			self.city = None
 			self.open_city_path = None
 			self.game_monitor.open_city_key = None
+			self.game_monitor.live_deals.clear()	# they were this city's, which is closed now
 			self.game_monitor.show_city(None)
 
 		elif message_type == 'pre_save':

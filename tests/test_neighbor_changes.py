@@ -329,7 +329,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 			download_retry_time=None,
 			DOWNLOAD_RETRY_DELAY=0,
 		)
-		for name in ("download_cities", "is_open_region_downloaded"):
+		for name in ("download_cities", "is_open_region_downloaded", "is_open_city"):
 			setattr(self.monitor, name, types.MethodType(getattr(GameMonitor, name), self.monitor))
 		self.monitor.get_new_connections = lambda *args: None
 		self.monitor.get_removed_connections = lambda *args: None
@@ -402,6 +402,37 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		self.monitor.pending_downloads.append({"region": "Plains", "coords": [20, 20], "filename": "City - Alpha.sc4"})
 		self.monitor.download_cities()
 		self.assertEqual(self.synced(), [])
+
+
+	def test_open_city_isnt_reloaded_when_its_tile_isnt_known(self):
+		"""The game is only told to reload the neighbours, never the open city, even when its tile wasn't known when it was loaded."""
+
+		self.monitor.open_city_key = None	# eg. its savegame couldn't be read then
+		self.bridge.open_city_path = "C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4"
+		def get_city_key(path):
+			if path.name == "City - Alpha.sc4":
+				return ("plains", (20, 20))
+			return None
+		self.monitor.get_city_key = get_city_key
+		self.monitor.replace_city = lambda region_path, coords, cache_path, relpath: True	# eg. on Linux, where an open file can be replaced
+		self.download()
+		self.assertEqual([call.args for call in self.bridge.neighbor_saved.call_args_list], [("Plains", (24, 20))])
+
+		# And when its savegame can't be read now either, no city in its region is reloaded
+		self.bridge.neighbor_saved.reset_mock()
+		self.monitor.get_city_key = lambda path: None
+		self.download()
+		self.assertEqual(self.bridge.neighbor_saved.call_args_list, [])
+
+
+	def test_open_city_tile_is_known_once_saved(self):
+		"""A city founded on a tile without a savegame the launcher could read gets its tile noted when the game saves it."""
+
+		self.monitor.open_city_key = None
+		self.monitor.get_city_key = lambda path: ("plains", (20, 20))
+		setattr(self.monitor, "update_open_city_key", types.MethodType(GameMonitor.update_open_city_key, self.monitor))
+		self.monitor.update_open_city_key("C:\\SimCity 4\\Regions\\Plains\\City - Alpha.sc4")
+		self.assertEqual(self.monitor.open_city_key, ("plains", (20, 20)))
 
 
 if __name__ == "__main__":

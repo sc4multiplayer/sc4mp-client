@@ -4372,7 +4372,7 @@ class GameMonitor(th.Thread):
 					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open (so it's retried, and the game has it once it's confirmed)
 				if not self.replace_city(regions_path / region, coords, cache_path, entry[2]):
 					continue	# kept the local savegame (eg. it has changes that couldn't be pushed), so the game and the player don't get what the download changed
-				if self.open_city_key != (region.lower(), tuple(coords)):
+				if not self.is_open_city(region, coords):
 					self.bridge.neighbor_saved(region, coords)	# never the open city itself, which the game can't reload while it's open
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
@@ -4396,6 +4396,23 @@ class GameMonitor(th.Thread):
 		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode and self.is_open_region_downloaded(open_city_key[0], entries, synced_hashcode):
 			self.sent_synced_hashcode = synced_hashcode
 			self.bridge.synced(synced_hashcode)
+
+
+	def is_open_city(self, region: str, coords: tuple) -> bool:
+		"""Whether the city at `coords` in `region` is the one open in game.
+		When the open city's tile isn't known yet (eg. its savegame couldn't be read when the game loaded it),
+		it's read from the savegame the game has open. If that fails too, any city in the open city's region counts,
+		since telling the game to reload the open city itself must never happen."""
+
+		key = self.open_city_key
+		if key is None:
+			open_city_path = self.bridge.open_city_path
+			if not open_city_path:
+				return False
+			key = self.get_city_key(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(open_city_path).parent.name / PureWindowsPath(open_city_path).name)
+			if key is None:
+				return PureWindowsPath(open_city_path).parent.name.lower() == region.lower()
+		return key == (region.lower(), tuple(coords))
 
 
 	def is_open_region_downloaded(self, region: str, entries: dict, synced_hashcode: str) -> bool:
@@ -4751,6 +4768,17 @@ class GameMonitor(th.Thread):
 			self.unsynced_regions.clear()	# the game has what's on disk now
 			if key is not None:
 				self.loaded_hashcodes[key] = hashcode
+
+
+	def update_open_city_key(self, path: str) -> None:
+		"""Notes the tile of the open city again once the game saved it (at `path`),
+		since it isn't known when the game loaded the city without a savegame it could read (eg. a city founded on an empty tile)."""
+
+		key = self.get_city_key(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name)
+		if key is None:
+			return
+		with self.hashcodes_lock:
+			self.open_city_key = key
 
 
 	def confirm_synced(self, hashcode: str) -> None:
@@ -5964,6 +5992,7 @@ class GameBridge(th.Thread):
 			self.saved_path = text('path') or None
 			if self.saved_path:
 				self.open_city_path = self.saved_path	# SC4 renames a city's savegame when it first saves it
+				self.game_monitor.update_open_city_key(self.saved_path)
 			print(f'- the game saved "{name}" ({self.saved_path})')
 			self.saving = False
 			self.saved.set()

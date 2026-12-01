@@ -133,8 +133,11 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# Once the launcher has seen it (and pushed it), the download goes through
 		game_monitor.cities[path] = saved
-		game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}")
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}"))
 		self.assertEqual(harness.md5(path), harness.md5(server_copy))
+
+		# Then it's up to date, so it isn't replaced again, and what the download changed isn't told about twice
+		self.assertFalse(game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}"))
 
 
 class ClaimLimitTest(launcher.LauncherTestCase):

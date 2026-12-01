@@ -4359,7 +4359,8 @@ class GameMonitor(th.Thread):
 				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
 				if self.open_city_key == (region.lower(), tuple(coords)) and self.loaded_hashcodes.get(self.open_city_key) != cache_path.name:
 					self.synced_hashcodes[self.open_city_key] = cache_path.name	# before replacing it, which fails while SC4 has it open (so it's retried, and the game has it once it's confirmed)
-				self.replace_city(regions_path / region, coords, cache_path, entry[2])
+				if not self.replace_city(regions_path / region, coords, cache_path, entry[2]):
+					continue	# kept the local savegame (eg. it has changes that couldn't be pushed), so the game and the player don't get what the download changed
 				if self.open_city_key != (region.lower(), tuple(coords)):
 					self.bridge.neighbor_saved(region, coords)	# never the open city itself, which the game can't reload while it's open
 				if connections:
@@ -4732,8 +4733,8 @@ class GameMonitor(th.Thread):
 		self.ui.title(title)
 
 
-	def replace_city(self, region_path: Path, coords: tuple, cache_path: Path, relpath: str) -> None:
-		"""Replaces the savegame at the given coordinates with a downloaded one."""
+	def replace_city(self, region_path: Path, coords: tuple, cache_path: Path, relpath: str) -> bool:
+		"""Replaces the savegame at the given coordinates with a downloaded one. Returns whether it did, since what the neighbour changed is only news to the game and the player once its savegame has it."""
 
 		hashcode = cache_path.name
 
@@ -4753,7 +4754,7 @@ class GameMonitor(th.Thread):
 		for city_path in city_paths:
 			if city_path in self.unpushed_cities:
 				print(f'[WARNING] Not replacing "{city_path.name}", since it has changes that couldn\'t be pushed.')
-				return
+				return False
 
 		# Don't overwrite a savegame that changed since the last check, which may be a save that isn't pushed yet. Retried like a locked file, after it's been pushed
 		for city_path in city_paths:
@@ -4762,7 +4763,7 @@ class GameMonitor(th.Thread):
 
 		# Already up to date
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
-			return
+			return False
 
 		# Never go back in a city's game time: a savegame this launcher pushed is only replaced by one from the same day or later, so an older copy from the server can't undo what the player built since
 		day = self.get_day(cache_path)
@@ -4770,7 +4771,7 @@ class GameMonitor(th.Thread):
 			pushed_date = self.city_dates.get(city_path)
 			if day is not None and pushed_date is not None and self.get_day_from_date(pushed_date) > day:
 				print(f'[WARNING] Not replacing "{city_path.name}" with an older savegame of that city from the server.')
-				return
+				return False
 
 		# Overwrite the savegame at those coordinates, keeping its file name, since SC4 only reloads the savegames it already knows about. If there's more than one, it's the one changed last, which is the one SC4 uses. Use the server's file name if there isn't one
 		if city_paths:
@@ -4799,6 +4800,8 @@ class GameMonitor(th.Thread):
 
 		# Only in the console, since the status should only show the player's own saves
 		print(f'- downloaded "{relpath}" at {coords} to "{destination.name}"')
+
+		return True
 
 
 	def save_simcity_4_cfg(self):

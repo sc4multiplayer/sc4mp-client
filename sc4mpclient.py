@@ -4185,7 +4185,7 @@ class GameMonitor(th.Thread):
 		self.report("", "Refreshing...")
 		self.set_overlay_state("refreshing")
 
-		# With the SC4MP DLL connected, the refresh shows in the game's chat panel instead of in a window over the game
+		# With the SC4MP DLL connected, the refresh shows in a notice in the game instead of in a window over the game
 		if sc4mp_ui and not self.bridge.connected():
 			regions_refresher_ui = RegionsRefresherUI(self.server)
 			regions_refresher_ui.worker.run()
@@ -4196,7 +4196,7 @@ class GameMonitor(th.Thread):
 		else:
 			regions_refresher = RegionsRefresher(None, self.server, bridge=self.bridge)
 			regions_refresher.run()
-			self.bridge.progress("")	# the progress line goes again, and the panel's title bar says the regions were refreshed
+			self.bridge.refresh("")	# the notice goes, and the chat says the regions were refreshed
 
 		# All savegames now match the server's
 		self.cities = self.get_cities()
@@ -5453,6 +5453,12 @@ class GameBridge(th.Thread):
 		self.send({'type': 'progress', 'text': text})
 
 
+	def refresh(self, text: str, percent: int = -1) -> None:
+		"""Sends how far the region refresh is (eg. "Refreshing regions... (42%)", and `percent` from 0 to 100, or -1 when it can't tell yet) to the game, which shows it in a notice like the refresh window, in the game instead of over it. An empty `text` removes it. Older DLLs ignore it."""
+
+		self.send({'type': 'refresh', 'text': text, 'percent': percent})
+
+
 	def send_recent(self) -> None:
 		"""Sends the server's name, the last status and the last lines again, eg. when the game connects. The lines are marked as history so they aren't shown as new."""
 
@@ -5558,7 +5564,7 @@ class RegionsRefresher(th.Thread):
 
 		self.ui = ui
 		self.server = server
-		self.bridge = bridge	# when given, the progress is also sent to the game's chat panel
+		self.bridge = bridge	# when given, the progress is also sent to the game, which shows it in a notice
 
 		self.setDaemon(True)
 
@@ -5749,7 +5755,7 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar['mode'] = "indeterminate"
 			self.ui.progress_bar['maximum'] = 100
 		if self.bridge is not None:
-			self.bridge.progress(text)
+			self.bridge.refresh(text)
 		print(prefix + text)
 		#time.sleep(1) # for testing
 
@@ -5763,7 +5769,7 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar['value'] = value
 			self.ui.progress_bar['maximum'] = maximum
 		if self.bridge is not None:
-			self.bridge.progress(text)
+			self.bridge.refresh(text, round(100 * value / maximum))
 		print(text)
 
 

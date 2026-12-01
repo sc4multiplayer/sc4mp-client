@@ -3744,6 +3744,7 @@ class GameMonitor(th.Thread):
 		self.synced_hashcodes = {}	# the md5s of the server's copies of the open city, by key, until the SC4MP DLL says the game has what the neighbours changed in them
 		self.save_base_hashcodes = None	# `loaded_hashcodes` when the game started saving, which the push starts from
 		self.sent_synced_hashcode = None	# the last one the SC4MP DLL was asked to confirm
+		self.unsynced_regions = set()	# regions (in lower case) where a download failed since the game loaded the open city (see `is_open_region_downloaded`)
 
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
@@ -4381,12 +4382,42 @@ class GameMonitor(th.Thread):
 				self.download_retry_time = time.time() + self.DOWNLOAD_RETRY_DELAY
 			except Exception as e:
 				show_error(f"An error occurred while downloading a city saved by another mayor.\n\n{e}", no_ui=True)
+				if self.open_city_key != (region.lower(), coords):
+					self.unsynced_regions.add(region.lower())	# the game may not have got what this neighbour changed, and it isn't tried again
 
 		# After what was sent for the neighbours above, so the SC4MP DLL answers once the game has it. Once, not again when replacing it is retried. Read once, since the bridge thread removes it when the SC4MP DLL confirms it
-		synced_hashcode = self.synced_hashcodes.get(self.open_city_key)
-		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode:
+		open_city_key = self.open_city_key	# read once, since the bridge thread changes it when the game loads or exits a city
+		synced_hashcode = self.synced_hashcodes.get(open_city_key)
+		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode and self.is_open_region_downloaded(open_city_key[0], entries, synced_hashcode):
 			self.sent_synced_hashcode = synced_hashcode
 			self.bridge.synced(synced_hashcode)
+
+
+	def is_open_region_downloaded(self, region: str, entries: dict, synced_hashcode: str) -> bool:
+		"""Whether every savegame of the open city's `region` (in lower case) in the server's file table (`entries`, by path) is also on disk,
+		other than the server's copy of the open city itself (`synced_hashcode`), which SC4 keeps open so it can't be replaced.
+
+		When a neighbour saves, the server changes the open city's copy too (eg. a deal the neighbour made with it),
+		but the game only gets that change once the neighbour's savegame is in place.
+		If the server's copy were confirmed before then, the next push would start from it,
+		and the server would drop the neighbour's change that the game never got.
+		So a neighbour download that is waiting to be tried again, or was kept as it is on disk
+		(eg. it has changes that couldn't be pushed) holds back the confirmation until a later download.
+		One that failed in another way isn't tried again, so it holds it back until the game loads a city again."""
+
+		if region in self.unsynced_regions:
+			return False
+
+		local_hashcodes = [hashcode for path, hashcode in self.cities.items() if path.parent.name.lower() == region]
+
+		for relpath, entry in entries.items():
+			entry_region, _, filename = relpath.partition("/")
+			if entry_region.lower() != region or "/" in filename or not filename.endswith(".sc4"):
+				continue
+			if entry[0] != synced_hashcode and entry[0] not in local_hashcodes:
+				return False
+
+		return True
 
 
 	def update_chat(self):
@@ -4708,6 +4739,7 @@ class GameMonitor(th.Thread):
 		key = self.get_city_key(city_path)
 		self.open_city_key = key
 		self.synced_hashcodes.pop(key, None)
+		self.unsynced_regions.clear()	# the game has what's on disk now
 		if key is not None:
 			self.loaded_hashcodes[key] = self.get_city_hashcode(city_path)
 

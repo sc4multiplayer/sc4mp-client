@@ -182,5 +182,132 @@ class SyncedCopyTest(unittest.TestCase):
 		self.assertEqual(self.monitor.loaded_hashcodes[self.key], "synced")
 
 
+class SyncedAfterNeighboursTest(unittest.TestCase):
+	"""The server's copy of the open city is only confirmed once the game has every neighbour it was downloaded with,
+	since that copy has what the neighbours changed in the open city, which the game gets from the neighbours' savegames."""
+
+
+	def setUp(self):
+
+		directory = tempfile.TemporaryDirectory()
+		self.addCleanup(directory.cleanup)
+		patches = [
+			mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory.name),
+			mock.patch.object(launcher.sc4mpclient, "sc4mp_config", {"GENERAL": {"auto_refresh": True}, "STORAGE": {"cache_size": 1000}}, create=True),	# only set once the launcher loads its settings
+		]
+		for patch in patches:
+			patch.start()
+			self.addCleanup(patch.stop)
+
+		# The open city (Alpha) and its neighbour (Bravo), on disk as they were, and the server's newer copies, already downloaded
+		region_path = Path(directory.name) / "Regions" / "Plains"
+		region_path.mkdir(parents=True)
+		(Path(directory.name) / "_Cache").mkdir()
+		self.alpha = region_path / "City - Alpha.sc4"
+		self.bravo = region_path / "City - Bravo.sc4"
+		for name in ("alpha-server", "bravo-server"):
+			(Path(directory.name) / "_Cache" / name).write_bytes(b"x")
+		file_table = [["alpha-server", 1, "Plains/City - Alpha.sc4"], ["bravo-server", 1, "Plains/City - Bravo.sc4"]]
+
+		class Socket:
+			def __enter__(self):
+				return self
+			def __exit__(self, *args):
+				pass
+			def regions_table(self):
+				return file_table
+
+		self.bridge = mock.Mock()
+		self.monitor = game_monitor(
+			server=types.SimpleNamespace(server_id="test-server", regions=[region_path], socket=Socket),
+			event_listener=types.SimpleNamespace(pop=lambda event_type: None),
+			guest=False,
+			bridge=self.bridge,
+			cities={self.alpha: "alpha-loaded", self.bravo: "bravo-old"},
+			open_city_key=("plains", (20, 20)),
+			loaded_hashcodes={("plains", (20, 20)): "alpha-loaded"},
+			synced_hashcodes={},
+			sent_synced_hashcode=None,
+			unsynced_regions=set(),
+			pending_downloads=[],
+			resync=False,
+			download_retry_time=None,
+			DOWNLOAD_RETRY_DELAY=0,
+		)
+		for name in ("download_cities", "is_open_region_downloaded"):
+			setattr(self.monitor, name, types.MethodType(getattr(GameMonitor, name), self.monitor))
+		self.monitor.get_new_connections = lambda *args: None
+		self.monitor.get_removed_connections = lambda *args: None
+		self.monitor.get_deal_changes = lambda *args: None
+
+		# Alpha is open in the game, so its savegame can't be replaced
+		self.bravo_result = True
+		def replace_city(region_path, coords, cache_path, relpath):
+			if coords == (20, 20):
+				raise PermissionError("open in the game")
+			if isinstance(self.bravo_result, Exception):
+				raise self.bravo_result
+			if self.bravo_result:
+				self.monitor.cities[self.bravo] = cache_path.name
+			return self.bravo_result
+		self.monitor.replace_city = replace_city
+
+
+	def download(self):
+		"""What the launcher does when Bravo saves and the server changes Alpha's copy with it."""
+
+		self.monitor.pending_downloads += [
+			{"region": "Plains", "coords": [20, 20], "filename": "City - Alpha.sc4"},
+			{"region": "Plains", "coords": [24, 20], "filename": "City - Bravo.sc4"},
+		]
+		self.monitor.download_cities()
+
+
+	def synced(self):
+		"""The copies the SC4MP DLL was asked to confirm."""
+
+		return [call.args[0] for call in self.bridge.synced.call_args_list]
+
+
+	def test_confirmed_when_the_neighbour_is_in_place(self):
+
+		self.download()
+
+		self.assertEqual(self.synced(), ["alpha-server"])
+
+
+	def test_not_until_a_locked_neighbour_is_in_place(self):
+
+		self.bravo_result = PermissionError("open in another program")
+		self.download()
+		self.assertEqual(self.synced(), [])
+
+		# Tried again, and it goes through
+		self.bravo_result = True
+		self.monitor.download_cities()
+		self.assertEqual(self.synced(), ["alpha-server"])
+
+
+	def test_not_when_the_neighbour_was_kept(self):
+
+		self.bravo_result = False	# eg. it has changes that couldn't be pushed
+		self.download()
+
+		self.assertEqual(self.synced(), [])
+
+
+	def test_not_after_a_neighbour_failed(self):
+
+		self.bravo_result = ValueError("unreadable")
+		self.download()
+		self.assertEqual(self.synced(), [])
+
+		# It isn't tried again, so even once it's on disk the game may not have what it changed
+		self.monitor.cities[self.bravo] = "bravo-server"
+		self.monitor.pending_downloads.append({"region": "Plains", "coords": [20, 20], "filename": "City - Alpha.sc4"})
+		self.monitor.download_cities()
+		self.assertEqual(self.synced(), [])
+
+
 if __name__ == "__main__":
 	unittest.main()

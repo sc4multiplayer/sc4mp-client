@@ -1,0 +1,98 @@
+# Lets Claude answer on GitHub. The same file is in every SC4MP repository.
+# Only org members (owners and members) can start Claude, whatever their access to the repository.
+# - "claude": an org member can mention @claude in an issue, a pull request, a review or a review comment.
+# - "review": when an org member reviews a pull request Claude made, Claude answers without being mentioned, so a review of
+#   Claude's work is enough to get the changes made. Claude's pull requests are told apart by the "Generated with Claude Code"
+#   line that ends their description, since they're opened with the owner's account.
+# Both run on the org's CLAUDE_CODE_OAUTH_TOKEN secret, made with `claude setup-token`, so runs count against that Claude subscription.
+
+name: Claude
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+  issues:
+    types: [opened]
+
+jobs:
+  claude:
+    # Only when an org member mentions @claude, so other comments (and people outside the org) don't start a runner
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude') && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.review.author_association)) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) && contains(fromJSON('["OWNER", "MEMBER"]'), github.event.issue.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0  # the whole history, for git log and git blame
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # A cap on how much one request can do, to keep usage down
+          claude_args: "--max-turns 30"
+
+  review:
+    # A review by an org member (not a bot) on a pull request Claude made, without @claude, since the job above answers those.
+    # Only the review event, not each of its comments, so a review with many comments starts one run. GitHub makes a review for a
+    # single reply in a thread too, so those are answered as well. An approval with nothing written needs no answer.
+    if: |
+      github.event_name == 'pull_request_review' &&
+      !contains(github.event.review.body, '@claude') &&
+      contains(fromJSON('["OWNER", "MEMBER"]'), github.event.review.author_association) &&
+      github.event.review.user.type != 'Bot' &&
+      contains(github.event.pull_request.body, 'Generated with [Claude Code]') &&
+      !(github.event.review.state == 'approved' && github.event.review.body == '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One run at a time per pull request, so two quick reviews don't make changes over each other
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      # The pull request's own branch, so changes can be pushed to it
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0  # the whole history, for git log and git blame
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The review's text isn't put here, so Claude reads it from GitHub like any other review
+          prompt: |
+            Repository: ${{ github.repository }}
+            Pull request: #${{ github.event.pull_request.number }} (branch ${{ github.event.pull_request.head.ref }})
+            Review: ${{ github.event.review.id }} by ${{ github.event.review.user.login }}
+
+            ${{ github.event.review.user.login }} reviewed this pull request, which Claude made.
+            Before changing anything, gather as much context as you need: read CLAUDE.md and follow it, the pull request and its
+            discussion (gh pr view --comments, gh pr diff), the review and its comments
+            (gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews/${{ github.event.review.id }}
+            and .../reviews/${{ github.event.review.id }}/comments), the issue it closes, the code involved and the code that calls it,
+            the documentation, the tests and the git history of the lines in question (git log, git blame).
+            Then do what the review asks: make the changes on this branch following the repository's existing conventions,
+            commit and push them, and reply to each comment saying what you changed, or answer it if it's a question.
+            If something is unclear or you disagree, say so in a reply instead of guessing.
+            Never merge or close the pull request, and never change version numbers.
+          # Only what answering a review needs, and a cap on how much one review can do, to keep usage down
+          claude_args: |
+            --max-turns 30
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*)"

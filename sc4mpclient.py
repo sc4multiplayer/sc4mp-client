@@ -2055,10 +2055,10 @@ class Server:
 		entry["last_logon"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-	def ping(self):
+	def ping(self, timeout=10):
 
 		try:
-			with self.socket() as s:
+			with self.socket(timeout=timeout) as s:
 				self.server_ping, _ = calculate_latency(s.ping)
 				return self.server_ping
 		except (NetworkException, socket.error):
@@ -2852,6 +2852,8 @@ class ServerFetcher(th.Thread):
 class ServerPinger(th.Thread):
 	"""Pings the online servers of a server list in turn, about one a second, so each one's ping is updated about every `len(servers) + 1` seconds. One thread for the whole list, instead of one for every server."""
 
+	PING_TIMEOUT = 3	# seconds. The servers are pinged one after another, so a server that went down shouldn't hold up the others for long
+
 
 	def __init__(self, parent):
 
@@ -2881,7 +2883,7 @@ class ServerPinger(th.Thread):
 					if not self.parent.pause and not self.parent.minimised:
 						# So one server's error doesn't stop the pings of the others
 						try:
-							ping = server.ping()
+							ping = server.ping(timeout=self.PING_TIMEOUT)
 							if ping != None:
 								server.stat_ping = ping #int((server.stat_ping + ping) / 2)
 								sc4mp_servers_database[server.server_id]["stat_ping"] = ping

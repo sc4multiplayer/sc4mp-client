@@ -3734,6 +3734,7 @@ class GameMonitor(th.Thread):
 
 		# The simulation dates of savegames when they last changed, by path, and the cities last pushed and when, to tell saved cities from neighbours SC4 rewrote
 		self.city_dates: dict[Path, bytes] = {}
+		self.pushed_dates: dict[Path, bytes] = {}	# the simulation dates of the player's saves the server took, by path, so a download never goes back in game time
 		self.last_pushed_cities: list[Path] = []
 		self.last_push_time = None
 		self.pushed_saved_path = None	# the savegame the SC4MP DLL last said the game saved, once it's been pushed
@@ -4251,6 +4252,9 @@ class GameMonitor(th.Thread):
 		# All savegames now match the server's
 		self.cities = self.get_cities()
 		self.unpushed_cities.clear()
+		# The dates are the server's now too, so a tile that was reset (or founded again from an earlier day) isn't refused
+		self.city_dates.clear()
+		self.pushed_dates.clear()
 		self.bridge.push_claims()	# claims may have changed too
 
 		if sc4mp_game_launcher.game_running:
@@ -4810,10 +4814,12 @@ class GameMonitor(th.Thread):
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
 			return False
 
-		# Never go back in a city's game time: a savegame whose date this launcher noted when it changed (one the player saved, or a neighbour SC4 rewrote, which keeps its date) is only replaced by one from the same day or later, so an older copy from the server can't undo what the player built since
+		# Never go back in a city's game time: a savegame the player saved and the server took is only replaced by one from the same day or later,
+		# so an older copy from the server can't undo what the player built since.
+		# Only saves the server took count, so a save it refused (eg. of another mayor's city) doesn't keep that mayor's next save out.
 		day = self.get_day(cache_path)
 		for city_path in city_paths:
-			pushed_date = self.city_dates.get(city_path)
+			pushed_date = self.pushed_dates.get(city_path)
 			if day is not None and pushed_date is not None and self.get_day_from_date(pushed_date) > day:
 				print(f'[WARNING] Not replacing "{city_path.name}" with an older savegame of that city from the server.')
 				return False
@@ -4837,9 +4843,16 @@ class GameMonitor(th.Thread):
 		for city_path in city_paths:
 			city_path.unlink()
 			self.cities.pop(city_path, None)
+			self.city_dates.pop(city_path, None)
+			self.pushed_dates.pop(city_path, None)
 
 		# Update the savegames the game monitor knows about, so the downloaded savegame isn't pushed back to the server
 		self.cities[destination] = self.get_city_hashcode(destination)
+
+		# And its date, which tells whether the player saved it next time it changes (see `get_saved_cities`)
+		date = self.get_date(destination)
+		if date is not None:
+			self.city_dates[destination] = date
 
 		self.save_offline_regions([destination])
 
@@ -5475,6 +5488,7 @@ class GameMonitor(th.Thread):
 				base_hashcodes = self.loaded_hashcodes	# an older DLL, which doesn't say when the game saves
 			s.save(base_hashcodes=[base_hashcodes.get(key) for key in keys])
 			pushed_hashcodes = [self.get_city_hashcode(path) for path in save_city_paths]
+			pushed_dates = [self.get_date(path) for path in save_city_paths]
 
 			# Send region name and file sizes
 			s.send_json([
@@ -5520,6 +5534,9 @@ class GameMonitor(th.Thread):
 					# Only forget the snapshot this push used, not a newer one the next push needs
 					if self.save_base_hashcodes is base_hashcodes:
 						self.save_base_hashcodes = None
+				for path, date in zip(save_city_paths, pushed_dates):
+					if date is not None:
+						self.pushed_dates[path] = date
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)

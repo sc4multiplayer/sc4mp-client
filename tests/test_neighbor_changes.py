@@ -201,6 +201,7 @@ class PushedCopyTest(unittest.TestCase):
 		self.path.write_bytes(b"saved")
 		self.key = ("plains", (20, 20))
 		self.during_push = lambda: None	# what happens in the game while the push is under way
+		self.result = "ok"	# the server's answer
 
 		test = self
 
@@ -217,7 +218,7 @@ class PushedCopyTest(unittest.TestCase):
 				pass
 			def save_result(self):
 				test.during_push()
-				return "ok"
+				return test.result
 
 		self.monitor = game_monitor(
 			server=types.SimpleNamespace(server_id="test-server", socket=Socket),
@@ -226,11 +227,13 @@ class PushedCopyTest(unittest.TestCase):
 			loaded_hashcodes={self.key: "loaded"},
 			synced_hashcodes={self.key: "synced"},
 			save_base_hashcodes=None,
+			pushed_dates={},
 			PREFIX="",
 		)
 		setattr(self.monitor, "save", types.MethodType(GameMonitor.save, self.monitor))
 		self.monitor.get_city_key = lambda path: self.key
 		self.monitor.get_city_hashcode = lambda path: "pushed"
+		self.monitor.get_date = lambda path: b"date"
 		for name in ("set_overlay_state", "report", "report_quietly", "save_offline_regions", "remember_own_cities"):
 			setattr(self.monitor, name, lambda *args, **kwargs: None)
 
@@ -260,6 +263,18 @@ class PushedCopyTest(unittest.TestCase):
 		self.monitor.save([self.path])
 		self.assertEqual(self.base_hashcodes, ["pushed"])
 		self.assertIsNone(self.monitor.save_base_hashcodes)
+
+
+	def test_only_dates_of_saves_the_server_took(self):
+		"""A save's date keeps older copies from replacing it (see `GameMonitor.replace_city`), but not when the server refused it."""
+
+		self.result = "You don't own this tile."
+		self.monitor.save([self.path])
+		self.assertEqual(self.monitor.pushed_dates, {})
+
+		self.result = "ok"
+		self.monitor.save([self.path])
+		self.assertEqual(self.monitor.pushed_dates, {self.path: b"date"})
 
 
 class SyncedAfterNeighboursTest(unittest.TestCase):

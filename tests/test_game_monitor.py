@@ -143,7 +143,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		shutil.copy(server_copy, cache_path)
 
 		# Only the game monitor's own state that `replace_city` uses, so the running game monitor isn't touched
-		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, pushed_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
 		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
 			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
 		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
@@ -180,12 +180,12 @@ class GameMonitorTest(launcher.LauncherTestCase):
 			shutil.copy(copy, cache_path)
 			return cache_path
 
-		# The player saved it on that day, so the launcher noted its date
-		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		# The player saved it on that day, and the server took it
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, pushed_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
 		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
 			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
 		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
-		game_monitor.city_dates[path] = game_monitor.get_date(path)
+		game_monitor.pushed_dates[path] = game_monitor.get_date(path)
 		self.assertEqual(game_monitor.get_day(path), 2451600)
 
 		# A copy from a day before isn't downloaded
@@ -197,6 +197,14 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		newer = server_copy(2451601)
 		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), newer, f"{harness.DEFAULT_REGION}/{path.name}"))
 		self.assertEqual(harness.md5(path), newer.name)
+
+		# Its date is noted, to tell whether the player saved it next time it changes
+		self.assertEqual(game_monitor.get_day_from_date(game_monitor.city_dates[path]), 2451601)
+
+		# A save the server refused isn't kept from being replaced: only saves it took are (see `GameMonitor.save`)
+		game_monitor.pushed_dates.clear()
+		game_monitor.city_dates[path] = game_monitor.get_date(harness.make_savegame(template, directory / "refused.sc4", x=16, y=16, date=2451700))
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), server_copy(2451602), f"{harness.DEFAULT_REGION}/{path.name}"))
 
 
 class ClaimLimitTest(launcher.LauncherTestCase):

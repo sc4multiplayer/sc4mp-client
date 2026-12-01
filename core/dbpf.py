@@ -28,44 +28,51 @@ class DBPF:
 		self.require_identifier = require_identifier
 
 		self.file = open(self.filename, 'rb')
-		if self.offset > 0:
-			self.file.seek(self.offset)
 
-		# A file that doesn't start with "DBPF" isn't one SC4 wrote, so nothing in it can be trusted
-		self.identifier = self.file.read(4).decode()
-		if self.require_identifier and self.identifier != "DBPF":
+		# The file is closed if the header or index can't be read, since an open file can't be replaced on Windows (eg. by SC4)
+		try:
+
+			if self.offset > 0:
+				self.file.seek(self.offset)
+
+			# A file that doesn't start with "DBPF" isn't one SC4 wrote, so nothing in it can be trusted
+			self.identifier = self.file.read(4).decode()
+			if self.require_identifier and self.identifier != "DBPF":
+				raise ValueError(f"\"{self.filename}\" isn't a DBPF file.")
+
+			# The header, kept whole for `write_subfile`, which writes it again with the new index's place and size
+			self.majorVersion = self.read_UL4()					# always 1
+			self.minorVersion = self.read_UL4()					# always 0
+			self.reserved = self.file.read(12)
+			self.dateCreated = self.read_UL4()
+			self.dateModified = self.read_UL4()
+			self.indexMajorVersion = self.read_UL4()
+			self.indexCount = self.read_UL4()
+			self.indexOffset = self.read_UL4()
+			self.indexSize = self.read_UL4()
+			self.holesCount = self.read_UL4()
+			self.holesOffset = self.read_UL4()
+			self.holesSize = self.read_UL4()
+			self.indexMinorVersion = self.read_UL4() - 1
+			self.reserved2 = self.file.read(32)
+			self.header_end = self.file.tell()
+
+			# The index: where each subfile is and how big it is, by its type, group and instance IDs. Version 7.1 has a second instance ID.
+			self.file.seek(offset + self.indexOffset)
+			self.indexData = []
+			for index in range(0, self.indexCount):
+				self.indexData.append({})
+				self.indexData[index]['typeID'] = self.read_ID()
+				self.indexData[index]['groupID'] = self.read_ID()
+				self.indexData[index]['instanceID'] = self.read_ID()
+				if (self.indexMajorVersion == 7) and (self.indexMinorVersion == 1):
+					self.indexData[index]['instanceID2'] = self.read_ID()
+				self.indexData[index]['offset'] = self.read_UL4()
+				self.indexData[index]['filesize'] = self.read_UL4()
+
+		except Exception:
 			self.file.close()
-			raise ValueError(f"\"{self.filename}\" isn't a DBPF file.")
-
-		# The header, kept whole for `write_subfile`, which writes it again with the new index's place and size
-		self.majorVersion = self.read_UL4()					# always 1
-		self.minorVersion = self.read_UL4()					# always 0
-		self.reserved = self.file.read(12)
-		self.dateCreated = self.read_UL4()
-		self.dateModified = self.read_UL4()
-		self.indexMajorVersion = self.read_UL4()
-		self.indexCount = self.read_UL4()
-		self.indexOffset = self.read_UL4()
-		self.indexSize = self.read_UL4()
-		self.holesCount = self.read_UL4()
-		self.holesOffset = self.read_UL4()
-		self.holesSize = self.read_UL4()
-		self.indexMinorVersion = self.read_UL4() - 1
-		self.reserved2 = self.file.read(32)
-		self.header_end = self.file.tell()
-
-		# The index: where each subfile is and how big it is, by its type, group and instance IDs. Version 7.1 has a second instance ID.
-		self.file.seek(offset + self.indexOffset)
-		self.indexData = []
-		for index in range(0, self.indexCount):
-			self.indexData.append({})
-			self.indexData[index]['typeID'] = self.read_ID()
-			self.indexData[index]['groupID'] = self.read_ID()
-			self.indexData[index]['instanceID'] = self.read_ID()
-			if (self.indexMajorVersion == 7) and (self.indexMinorVersion == 1):
-				self.indexData[index]['instanceID2'] = self.read_ID()
-			self.indexData[index]['offset'] = self.read_UL4()
-			self.indexData[index]['filesize'] = self.read_UL4()
+			raise
 
 
 	def __enter__(self):

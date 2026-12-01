@@ -3851,9 +3851,10 @@ class GameMonitor(th.Thread):
 					if not self.guest:
 						self.push_cities()
 
-					self.download_cities()
-
+					# Before downloading, since a deal downloaded in the same pass is told about as it's downloaded, and would be told about again as one the loaded city's neighbour has
 					self.show_loaded_neighbor_changes()
+
+					self.download_cities()
 
 					self.update_chat()
 

@@ -4,6 +4,7 @@ open city, and which savegame the open city's next push started from. These don'
 import hashlib
 import struct
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path, PureWindowsPath
@@ -28,6 +29,7 @@ def game_monitor(**attributes):
 	"""Only the game monitor's own state and methods these tests use, so no game monitor has to run."""
 
 	attributes.setdefault("server", types.SimpleNamespace(server_id="test-server"))
+	attributes.setdefault("hashcodes_lock", threading.Lock())
 	monitor = types.SimpleNamespace(DEAL_TYPES=GameMonitor.DEAL_TYPES, DEAL_OPPOSITES=GameMonitor.DEAL_OPPOSITES, DEAL_ENDED_FLAGS=GameMonitor.DEAL_ENDED_FLAGS, **attributes)
 	for name in ("get_deals_with", "get_deal_amounts", "get_deal_terms", "remember_own_cities", "load_own_city_deals", "save_own_city_deals", "confirm_synced", "start_saving"):
 		setattr(monitor, name, types.MethodType(getattr(GameMonitor, name), monitor))
@@ -180,6 +182,84 @@ class SyncedCopyTest(unittest.TestCase):
 		self.assertEqual(self.monitor.save_base_hashcodes[self.key], "loaded")
 		# The next one from the server's copy
 		self.assertEqual(self.monitor.loaded_hashcodes[self.key], "synced")
+
+
+class PushedCopyTest(unittest.TestCase):
+	"""Once a push went through, the city's next push starts from what was pushed, whatever the SC4MP DLL confirms after."""
+
+
+	def setUp(self):
+
+		directory = tempfile.TemporaryDirectory()
+		self.addCleanup(directory.cleanup)
+		patch = mock.patch.object(launcher.sc4mpclient, "SC4MP_LAUNCHPATH", directory.name)
+		patch.start()
+		self.addCleanup(patch.stop)
+
+		self.path = Path(directory.name) / "Regions" / "Plains" / "City - Alpha.sc4"
+		self.path.parent.mkdir(parents=True)
+		self.path.write_bytes(b"saved")
+		self.key = ("plains", (20, 20))
+		self.during_push = lambda: None	# what happens in the game while the push is under way
+
+		test = self
+
+		class Socket:
+			def __enter__(self):
+				return self
+			def __exit__(self, *args):
+				pass
+			def save(self, base_hashcodes):
+				test.base_hashcodes = base_hashcodes
+			def send_json(self, data):
+				pass
+			def sendall(self, data):
+				pass
+			def save_result(self):
+				test.during_push()
+				return "ok"
+
+		self.monitor = game_monitor(
+			server=types.SimpleNamespace(server_id="test-server", socket=Socket),
+			bridge=mock.Mock(saved_path=None),
+			open_city_key=self.key,
+			loaded_hashcodes={self.key: "loaded"},
+			synced_hashcodes={self.key: "synced"},
+			save_base_hashcodes=None,
+			PREFIX="",
+		)
+		setattr(self.monitor, "save", types.MethodType(GameMonitor.save, self.monitor))
+		self.monitor.get_city_key = lambda path: self.key
+		self.monitor.get_city_hashcode = lambda path: "pushed"
+		for name in ("set_overlay_state", "report", "report_quietly", "save_offline_regions", "remember_own_cities"):
+			setattr(self.monitor, name, lambda *args, **kwargs: None)
+
+
+	def test_late_confirmation(self):
+
+		self.monitor.start_saving()
+		self.monitor.save([self.path])
+		self.assertEqual(self.base_hashcodes, ["loaded"])
+
+		# The SC4MP DLL confirms a server copy older than the push only after it went through
+		self.monitor.confirm_synced("synced")
+
+		self.assertEqual(self.monitor.loaded_hashcodes[self.key], "pushed")
+
+
+	def test_saved_again_during_the_push(self):
+
+		self.during_push = self.monitor.start_saving
+		self.monitor.start_saving()
+		self.monitor.save([self.path])
+
+		# The second save's push starts from what the first one pushed
+		self.assertEqual(self.monitor.save_base_hashcodes, {self.key: "pushed"})
+
+		self.during_push = lambda: None
+		self.monitor.save([self.path])
+		self.assertEqual(self.base_hashcodes, ["pushed"])
+		self.assertIsNone(self.monitor.save_base_hashcodes)
 
 
 class SyncedAfterNeighboursTest(unittest.TestCase):

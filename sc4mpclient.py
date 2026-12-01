@@ -3744,6 +3744,7 @@ class GameMonitor(th.Thread):
 		self.synced_hashcodes = {}	# the md5s of the server's copies of the open city, by key, until the SC4MP DLL says the game has what the neighbours changed in them
 		self.save_base_hashcodes = None	# `loaded_hashcodes` when the game started saving, which the push starts from
 		self.sent_synced_hashcode = None	# the last one the SC4MP DLL was asked to confirm
+		self.hashcodes_lock = th.Lock()	# the bridge thread changes these while a push may be finishing on this one
 		self.unsynced_regions = set()	# regions (in lower case) where a download failed since the game loaded the open city (see `is_open_region_downloaded`)
 
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
@@ -4737,26 +4738,32 @@ class GameMonitor(th.Thread):
 		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
 		city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name
 		key = self.get_city_key(city_path)
-		self.open_city_key = key
-		self.synced_hashcodes.pop(key, None)
-		self.unsynced_regions.clear()	# the game has what's on disk now
+		hashcode = None
 		if key is not None:
-			self.loaded_hashcodes[key] = self.get_city_hashcode(city_path)
+			hashcode = self.get_city_hashcode(city_path)
+		with self.hashcodes_lock:
+			self.open_city_key = key
+			self.synced_hashcodes.pop(key, None)
+			self.unsynced_regions.clear()	# the game has what's on disk now
+			if key is not None:
+				self.loaded_hashcodes[key] = hashcode
 
 
 	def confirm_synced(self, hashcode: str) -> None:
 		"""When the SC4MP DLL says the game has what the neighbours changed in the server's copy of the open city with md5 `hashcode` (their connections and deals), the city's next push starts from that copy, so the server syncs what the mayor removes or cancels from then on, and doesn't bring back what they already removed."""
 
-		key = self.open_city_key
-		if key is not None and self.synced_hashcodes.get(key) == hashcode:
-			self.synced_hashcodes.pop(key)
-			self.loaded_hashcodes[key] = hashcode
+		with self.hashcodes_lock:
+			key = self.open_city_key
+			if key is not None and self.synced_hashcodes.get(key) == hashcode:
+				self.synced_hashcodes.pop(key)
+				self.loaded_hashcodes[key] = hashcode
 
 
 	def start_saving(self) -> None:
 		"""Keeps what the game has when it starts saving, since the SC4MP DLL may say it has more while the push is under way."""
 
-		self.save_base_hashcodes = dict(self.loaded_hashcodes)
+		with self.hashcodes_lock:
+			self.save_base_hashcodes = dict(self.loaded_hashcodes)
 
 
 	def show_city(self, name: str | None) -> None:
@@ -5496,10 +5503,23 @@ class GameMonitor(th.Thread):
 			response = s.save_result()
 			if response == "ok":
 				self.report(self.PREFIX, f'Saved successfully at {datetime.now().strftime("%H:%M")}.', color="green") #TODO keep track locally of the client's claims
-				for key, hashcode in zip(keys, pushed_hashcodes):
-					if key is not None:
+				with self.hashcodes_lock:
+					for key, hashcode in zip(keys, pushed_hashcodes):
+						if key is None:
+							continue
 						self.loaded_hashcodes[key] = hashcode	# what the game has now
-				self.save_base_hashcodes = None
+						# A server copy the SC4MP DLL hasn't confirmed yet is older than this push,
+						# so a late confirmation mustn't make it the base again.
+						self.synced_hashcodes.pop(key, None)
+						# The game may have started saving again during this push.
+						# That save has what was pushed, so its push starts from it,
+						# unless the game got a newer server copy in between.
+						newer_base_hashcodes = self.save_base_hashcodes
+						if newer_base_hashcodes is not None and newer_base_hashcodes is not base_hashcodes and newer_base_hashcodes.get(key) == base_hashcodes.get(key):
+							newer_base_hashcodes[key] = hashcode
+					# Only forget the snapshot this push used, not a newer one the next push needs
+					if self.save_base_hashcodes is base_hashcodes:
+						self.save_base_hashcodes = None
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)

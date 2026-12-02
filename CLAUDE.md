@@ -93,8 +93,12 @@ Python (the launcher, server, API and invites):
 
 ### Comments, logs and messages
 
-- **Comment only where a reader would ask "why is this here?"**, in plain, simple words with no jargon, split into short lines. Don't
-  comment what the code plainly does: reviewers often ask for comments like that to be removed.
+- **Comments explain the code as it is, to someone reading the file later.** Detailed comments are welcome: say what a piece of code is
+  for and why it works the way it does, in plain, simple words with no jargon, split into short lines. A comment must make sense to
+  someone reading the code without the pull request.
+- **Don't write comments about the change itself**, eg. `# moved this line down here so it prints after the save`, "fixed the bug
+  where...", "added for #123" or "no longer does X". They only make sense next to the PR: say that in the commit message or PR
+  description instead. Reviewers ask for comments like these to be removed.
 - **Messages players see** (eg. in the game monitor) don't change unless asked: they were chosen carefully, and the windows are sized for
   them. New error messages are short and say what went wrong, without telling players to change launcher settings.
 - **Logs are short.** No traceback for expected failures (eg. a server that's offline or a closed connection), and name the server

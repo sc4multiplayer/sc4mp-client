@@ -226,6 +226,33 @@ def update_server_list(maximum=100):
 			file.writelines(lines)
 
 
+def update_dll():
+	"""
+	Downloads the SC4MP DLL (`sc4mp.dll` and `sc4mp-dll-ui.dat`) from the latest
+	sc4mp-dll release into the `resources` folder, and returns the release's tag.
+	To be used in release workflows only!
+	"""
+
+	URL = "https://api.github.com/repos/sc4multiplayer/sc4mp-dll/releases/latest"
+	FILENAMES = ["sc4mp.dll", "sc4mp-dll-ui.dat"]
+
+	response = requests.get(URL)
+	response.raise_for_status()
+
+	release = response.json()
+	assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+
+	for filename in FILENAMES:
+
+		response = requests.get(assets[filename])
+		response.raise_for_status()
+
+		with (Path("resources") / filename).open("wb") as file:
+			file.write(response.content)
+
+	return release["tag_name"]
+
+
 def format_title(title: str, version=None) -> str:
 
 	t = title.split(" ")

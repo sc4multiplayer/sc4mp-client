@@ -7,8 +7,8 @@ class DBPF:
 
 
 	MAX_DECOMPRESSED_SIZE = 4_000_000	# bytes. The subfiles read here are a few KB, so more means the file is broken or malicious
-	MAX_COMPRESSED_SIZE = 500_000	# bytes. The compressed subfiles read here are at most a few KB, and every byte takes a loop to decompress
-	MAX_INDEX_COUNT = 10_000	# Savegames have a few hundred subfiles, and every one takes a dictionary
+	MAX_COMPRESSED_SIZE = 10_000_000	# bytes. The compressed subfiles read here are under 1 KB, so this is far above any real save. Every byte takes a loop to decompress
+	MAX_INDEX_COUNT = 100_000	# Savegames have a few hundred subfiles, so this is far above any real save. Every one takes a dictionary
 
 
 	def __init__(self, filename, offset=0, error_callback=None, require_identifier=True):

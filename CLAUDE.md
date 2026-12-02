@@ -96,6 +96,13 @@ Python (the launcher, server, API and invites):
 - **Comments explain why the code is the way it is**, to someone reading the file later: what a piece of code is for, why it's done
   this way, and what would go wrong without it. Detailed comments are welcome, in plain, simple words with no jargon, split into short
   lines. A comment must make sense to someone reading the code without the pull request.
+- **A comment with several points** starts with a short summary line, then one point per line, each starting with `->`:
+  ```
+  # Pushes are checked before they're saved
+  #  -> a broken savegame would be copied into every neighbouring city
+  #  -> a city that isn't the player's would overwrite someone else's work
+  ```
+  (In C++, use `//` the same way.)
 - **Don't write comments about the change itself**, eg. `# moved this line down here so it prints after the save`, "fixed the bug
   where...", "added for #123" or "no longer does X". They only make sense next to the PR: say that in the commit message or PR
   description instead. Reviewers ask for comments like these to be removed.

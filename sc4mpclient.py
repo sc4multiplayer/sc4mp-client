@@ -10029,9 +10029,11 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.subtitle = ttk.Label(self, text="Release notes")
 			self.subtitle.grid(row=19, column=0, columnspan=99, sticky="w", padx=10, pady=5)
 
-			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen
-			self.canvas = tk.Canvas(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
-			self.canvas.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen. The border goes around the canvas and its scrollbar
+			self.border = tk.Frame(self, background="white", highlightbackground="gray", highlightthickness=1)
+			self.border.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			self.canvas = tk.Canvas(self.border, width=400, height=100, background="white", highlightthickness=0)
+			self.canvas.grid(row=0, column=0, sticky="nw")
 			self.body = tk.Frame(self.canvas, width=400, height=100, background="white")
 			self.canvas.create_window(0, 0, window=self.body, anchor="nw")
 			self.body.grid_propagate(0)
@@ -10076,8 +10078,8 @@ class ReleaseNotesUI(tk.Toplevel):
 
 			# Scrollbar, only when the release notes don't fit
 			if body_height > self.MAX_BODY_HEIGHT:
-				self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-				self.scrollbar.grid(row=20, column=1, sticky="ns")
+				self.scrollbar = ttk.Scrollbar(self.border, orient="vertical", command=self.canvas.yview)
+				self.scrollbar.grid(row=0, column=1, sticky="ns")
 				self.canvas.configure(yscrollcommand=self.scrollbar.set)
 				self.bind("<MouseWheel>", lambda event: self.canvas.yview_scroll(int(-event.delta / 120), "units"))
 				sc4mp_ui.update()

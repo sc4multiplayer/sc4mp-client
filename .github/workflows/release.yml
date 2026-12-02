@@ -75,6 +75,25 @@ jobs:
           gh pr create --base main --head feature --assignee kegsmr --title "$TITLE v$MAJOR.$((MINOR + 1))" \
             --body "Merges feature into main for the next minor version. Opened by the release workflow, since feature has changes that main doesn't have."
 
+      # Fixes merged into main reach feature through a pull request straight from main, with no branch in between.
+      # If it has conflicts, the nightly Code Drift task opens a branch with them fixed instead, since they can't be fixed on main
+      - name: Open the pull request from main to feature
+        if: github.ref_name == 'main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git rev-parse --verify --quiet origin/feature > /dev/null || [ "$(git rev-list --count origin/feature..origin/main)" = "0" ]; then
+            echo "feature already has everything that's on main."
+            exit 0
+          fi
+          if [ "$(gh pr list --base feature --head main --state open --json number --jq length)" != "0" ]; then
+            echo "The pull request from main to feature is already open."
+            exit 0
+          fi
+          gh pr create --base feature --head main --assignee kegsmr --title "Merge main into feature" \
+            --body "Brings what's been merged into main into feature. Merge it with \"Create a merge commit\", so feature keeps main's commits and the next one only has what's new."
+
       # The version check imports the launcher, which needs the Tk library
       - uses: actions/setup-python@v5
         with:

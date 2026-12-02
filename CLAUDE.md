@@ -93,9 +93,9 @@ Python (the launcher, server, API and invites):
 
 ### Comments, logs and messages
 
-- **Comments explain the code as it is, to someone reading the file later.** Detailed comments are welcome: say what a piece of code is
-  for and why it works the way it does, in plain, simple words with no jargon, split into short lines. A comment must make sense to
-  someone reading the code without the pull request.
+- **Comments explain why the code is the way it is**, to someone reading the file later: what a piece of code is for, why it's done
+  this way, and what would go wrong without it. Detailed comments are welcome, in plain, simple words with no jargon, split into short
+  lines. A comment must make sense to someone reading the code without the pull request.
 - **Don't write comments about the change itself**, eg. `# moved this line down here so it prints after the save`, "fixed the bug
   where...", "added for #123" or "no longer does X". They only make sense next to the PR: say that in the commit message or PR
   description instead. Reviewers ask for comments like these to be removed.

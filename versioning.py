@@ -21,6 +21,10 @@ def main():
 
 		utils.update_python_version("sc4mpclient.py", version)
 
+		# The readme and the installer show the version too, and the version commit (made from what this script changes) updates them all
+		utils.update_readme_version("Readme.html", version)
+		utils.update_inno_setup_version("setup.iss", version)
+
 
 if __name__ == '__main__':
 	main()

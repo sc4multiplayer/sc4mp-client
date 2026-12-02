@@ -653,12 +653,10 @@ def sanitize_relpath(basepath: Path, relpath: str) -> Path:
 
 	fullpath = basepath / relpath
 
-	# Compare path parts, not strings, so "../server-evil" isn't inside "server". The folder itself isn't a valid file path either
-	try:
-		if fullpath.resolve().relative_to(basepath.resolve()).parts:
-			return fullpath
-	except ValueError:
-		pass
+	# Compare path parts, not strings, so "../server-evil" isn't inside "server".
+	# The folder itself isn't a valid file path either, and it isn't one of its own parents.
+	if basepath.resolve() in fullpath.resolve().parents:
+		return fullpath
 
 	raise ValueError(f"Invalid relative path: \"{relpath}\".")
 

@@ -109,10 +109,10 @@ jobs:
           git commit -a -m "Version $VERSION"
           git push --force origin "version-$GITHUB_REF_NAME"
           if [ "$(gh pr list --base "$GITHUB_REF_NAME" --head "version-$GITHUB_REF_NAME" --state open --json number --jq length)" = "0" ]; then
-            gh pr create --base "$GITHUB_REF_NAME" --head "version-$GITHUB_REF_NAME" --assignee kegsmr --title "Version $VERSION" \
+            gh pr create --base "$GITHUB_REF_NAME" --head "version-$GITHUB_REF_NAME" --assignee kegsmr --title "$TITLE v$VERSION" \
               --body "The version in the code has already been released. Once this is merged, the release workflow drafts the next release."
           else
-            gh pr edit "version-$GITHUB_REF_NAME" --title "Version $VERSION"
+            gh pr edit "version-$GITHUB_REF_NAME" --title "$TITLE v$VERSION"
           fi
 
   build:

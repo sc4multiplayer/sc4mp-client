@@ -151,7 +151,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          UPDATE: Update the server list and the SC4MP DLL
+          UPDATE: Update bundled files
         run: |
           git switch "$GITHUB_REF_NAME"
           python -c "import core.util as utils; utils.update_server_list(); utils.update_dll()"
@@ -166,6 +166,8 @@ jobs:
           if [ "$(gh pr list --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --state open --json number --jq length)" = "0" ]; then
             gh pr create --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --assignee kegsmr --title "$UPDATE" \
               --body "There's a newer server list or SC4MP DLL than the ones in the repository. Once this is merged, the release workflow drafts the release with them."
+          else
+            gh pr edit "bundled-$GITHUB_REF_NAME" --title "$UPDATE"
           fi
 
   build:

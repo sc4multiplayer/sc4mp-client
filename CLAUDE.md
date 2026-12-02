@@ -29,3 +29,56 @@ These come from the project's owner (kegsmr). Follow them in every change, comme
 - **Bug fixes go to main.** A long-running feature branch gets main merged into it; don't open separate bug-fix PRs against a feature branch.
 - **Show that it works:** say how the change was tested, with test output, and screenshots for anything visible.
 - **Never put passwords, tokens or other secrets** in code, logs, comments or PRs.
+
+## What kegsmr looks for in reviews
+
+These come from kegsmr's review comments on past pull requests. Check your work against them before opening a PR or pushing a change.
+
+**Keep it simple**
+- The simplest change that works. "Too complicated" and "too messy" are the most common review comments. If a fix needs a new file, a new
+  data file, a cache or a class, first ask whether a few plain lines would do (eg. an extra JSON file next to a cache whose filenames are
+  already the MD5s wasn't needed).
+- A bug fix changes only what the bug needs. It must not change how the UI looks, rename things or tidy up code nearby.
+- Put new code in the file it belongs with. Don't split it into a new module unless asked.
+- Fix things in the right place: if a value is already sent in the protocol headers, use it there rather than adding something new.
+  Something that might need tuning goes in the settings (eg. the performance settings) rather than being hard-coded.
+
+**Look at what's already there first**
+- Check how the code handled the case before, especially in the older (v0.8) code. Often it already worked, with a better message.
+  Don't add code for cases that are already handled.
+- If the same logic is needed in two places, share it in one function (or a small class when there's a lot of it), rather than copying it.
+  Don't leave two functions with the same name.
+- Be careful in sensitive code that has worked for years (eg. savegame syncing). A bug there is unlikely, so prove it before changing it,
+  and say what the change could affect elsewhere.
+
+**Follow the conventions**
+- Follow the existing conventions in the file. Eg. `core/dbpf.py` has one function to read each subfile. If a convention really should
+  change, change it everywhere so it stays consistent.
+- One name for one thing within a function (not `file_table` and `filetable` side by side).
+- Clear names that say what something does (eg. `purge_temp_files()`, not `delete_rejected_save()` for code that clears temporary files).
+- No inline ifs, even chained ones. Use `if ...: continue` to skip items in a loop rather than nesting.
+- Long imports continue with a backslash and a tab, not parentheses.
+- An empty method body is `...` or `pass`.
+- Durations as plain numbers (eg. days as an int), not `timedelta` constants.
+- No stray blank lines, and no `getattr()` tricks for attributes that should simply be set in `__init__`.
+
+**Comments, logs and messages**
+- Only comment where it helps someone understand why. kegsmr often asks for comments to be removed, so don't comment the obvious.
+- Don't change messages players see (eg. in the game monitor) unless asked. They were chosen carefully, and the window is sized for them.
+- Error messages should be short and helpful. Don't tell players to change launcher settings.
+- Logs are short. No traceback for expected failures (a server that's offline, a closed connection), and name the server
+  (`host:port`) in anything about a server.
+- The new protocol is simply how SC4MP works now: don't call it "v0.9" in names or logs. Old code paths get a suffix instead
+  (eg. `server_info_0_8()`).
+
+**Tests and testing**
+- Add tests for real behaviour, not for trivial things like the wording of a text file.
+- Anything visible must be tested on Windows, with screenshots in the PR. Think about Windows 7 too (eg. a fallback that's only used
+  on Windows 7).
+- Think about servers on a dynamic IP address, and other players' setups, before changing how servers are found or remembered.
+- New behaviour that players might not want should have a setting to turn it off.
+
+**Pull requests**
+- One PR per change. If a branch for the issue already exists, push to it instead of opening another PR, and never open a duplicate
+  PR against `feature` for a bug fix.
+- Keep the diff as tight as possible: no unrelated changes (eg. don't add your own files to `.gitignore`).

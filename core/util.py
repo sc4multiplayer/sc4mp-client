@@ -519,6 +519,13 @@ def publish_release(repo, token, version, target="main", name="", body="",
 
 	if release:
 		if release["draft"]:
+			# The new draft keeps the title and the notes written in the old one
+			#  -> the release workflow drafts the release again after each push, and would erase them every time
+			#  -> but not when it was drafted as the other kind of release (eg. a preview from feature, now
+			#     drafted as a patch from main), whose title and notes wouldn't fit
+			if release["prerelease"] == prerelease:
+				name = release["name"]
+				body = release["body"] or ""
 			# Delete draft release
 			print(f"Deleting existing draft release {tag}...")
 			delete_url = f"https://api.github.com/repos/{repo}/releases/{release['id']}"

@@ -868,7 +868,7 @@ def start_sc4(bridge_port=None):
 	sc4mp_allow_game_monitor_exit_if_error = False
 	sc4mp_game_exit_ovveride = False
 
-	# Check if SC4 is already running (unless more than one launcher is allowed)
+	# Check if SC4 is already running
 	if not sc4mp_allow_multiple:
 		try:
 			if process_exists("simcity 4.exe"):

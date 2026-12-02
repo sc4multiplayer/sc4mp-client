@@ -429,8 +429,8 @@ def check_updates():
 			exec_file = exec_path.name
 			exec_dir = exec_path.parent
 
-			# Only update if running a Windows distribution (the update is a Windows installer, so not even when forced on Mac)
-			if not is_macos() and (sc4mp_force_update or exec_file == "sc4mpclient.exe"):
+			# Only update if running a Windows distribution
+			if sc4mp_force_update or exec_file == "sc4mpclient.exe":
 
 				# Get latest release info
 				latest_release_info = get_release_info()
@@ -1295,10 +1295,6 @@ def recover_sc4_user_path() -> None:
 
 def uses_steam_browser_protocol() -> bool:
 	"""Whether `start_sc4` will start the game through Steam's browser protocol."""
-
-	# Never on Mac (see `start_sc4_app`)
-	if is_macos():
-		return False
 
 	setting = sc4mp_config["SC4"]["use_steam_browser_protocol"]
 	if setting == 2:

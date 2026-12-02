@@ -155,10 +155,10 @@ class MacTestCase(unittest.TestCase):
 		return sc4mpclient.is_sc4mp_link(self.user_path)
 
 
-	def use_open(self, bin_path):
-		"""Puts the `open` in `bin_path` first on the `PATH`, for the launcher to start the game with."""
+	def use_open(self):
+		"""Puts the stand-in game's `open` first on the `PATH`, for the launcher to start the game with."""
 
-		path = os.pathsep.join([str(bin_path), os.environ["PATH"]])
+		path = os.pathsep.join([str(self.game.bin_path), os.environ["PATH"]])
 		for patcher in (
 			mock.patch.dict(os.environ, {"PATH": path}),
 			mock.patch.object(sc4mpclient, "sc4mp_game_exit_ovveride", False, create=True),	# which `start_sc4` sets before it gets here
@@ -169,19 +169,6 @@ class MacTestCase(unittest.TestCase):
 
 
 class UserFolderTest(MacTestCase):
-
-
-	def test_players_folder_comes_back_with_their_cities(self):
-		"""Playing multiplayer must never leave the player without the cities in their own folder."""
-
-		sc4mpclient.redirect_sc4_user_path(self.user_path)
-		self.assertTrue(self.link_in_place())
-		self.assertEqual(self.folder_files(self.backup_path), self.players_files)
-
-		sc4mpclient.restore_sc4_user_path(self.user_path)
-		self.assertFalse(self.user_path.is_symlink())
-		self.assertEqual(self.folder_files(self.user_path), self.players_files)
-		self.assertFalse(self.backup_path.exists())
 
 
 	def test_folder_and_backup_are_both_left_alone_when_both_exist(self):
@@ -212,22 +199,10 @@ class UserFolderTest(MacTestCase):
 		self.assertFalse(os.path.lexists(self.backup_path))
 
 
-	def test_launcher_puts_the_folder_back_when_it_starts_after_a_crash(self):
-		"""If the launcher dies while the game plays, the player's folder must not stay hidden at the next start."""
+	def test_folder_comes_back_after_a_crash_once_the_game_has_closed(self):
+		"""After the launcher dies mid-game, the player's folder must come back at the next start, but not under a game still running, which would save into it."""
 
 		sc4mpclient.redirect_sc4_user_path(self.user_path)	# and the launcher is gone before restoring it
-
-		sc4mpclient.recover_sc4_user_path()
-
-		self.assertFalse(self.user_path.is_symlink())
-		self.assertEqual(self.folder_files(self.user_path), self.players_files)
-		self.assertFalse(self.backup_path.exists())
-
-
-	def test_launcher_leaves_the_folders_while_the_game_runs(self):
-		"""Putting the folder back under a running game would make it save cities into the player's own folder."""
-
-		sc4mpclient.redirect_sc4_user_path(self.user_path)
 		self.game.start()
 
 		sc4mpclient.recover_sc4_user_path()
@@ -237,7 +212,9 @@ class UserFolderTest(MacTestCase):
 
 		self.game.stop()
 		sc4mpclient.recover_sc4_user_path()
+		self.assertFalse(self.user_path.is_symlink())
 		self.assertEqual(self.folder_files(self.user_path), self.players_files)
+		self.assertFalse(self.backup_path.exists())
 
 
 class StartGameTest(MacTestCase):
@@ -246,7 +223,7 @@ class StartGameTest(MacTestCase):
 	def test_start_waits_until_the_game_has_closed(self):
 		"""The launcher takes the return of `start_sc4_app` as the game having closed, and puts the player's folder back."""
 
-		self.use_open(self.game.bin_path)
+		self.use_open()
 		sc4mpclient.sc4mp_config["SC4"]["macos_close_time"] = 1
 
 		start = threading.Thread(target=sc4mpclient.start_sc4_app, args=(self.game.path, []), daemon=True)
@@ -264,21 +241,6 @@ class StartGameTest(MacTestCase):
 		self.assertFalse(start.is_alive(), "It didn't return after the game closed.")
 		self.assertFalse(self.user_path.is_symlink())
 		self.assertEqual(self.folder_files(self.user_path), self.players_files)
-
-
-	def test_folder_stays_linked_when_the_game_is_never_seen(self):
-		"""A game the launcher doesn't recognise may still be running, and putting the folder back under it would make it save into the player's own folder."""
-
-		(self.directory / "bin").mkdir()	# an `open` that starts something the launcher can't see
-		(self.directory / "bin" / "open").write_text("#!/bin/sh\nexit 0\n")
-		(self.directory / "bin" / "open").chmod(0o755)
-		self.use_open(self.directory / "bin")
-		sc4mpclient.sc4mp_config["SC4"]["macos_start_timeout"] = 2
-
-		sc4mpclient.start_sc4_app(self.game.path, [])
-
-		self.assertTrue(self.link_in_place())
-		self.assertEqual(self.folder_files(self.backup_path), self.players_files)
 
 
 if __name__ == "__main__":

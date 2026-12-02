@@ -673,9 +673,6 @@ def update_config_constants(config):
 	global SC4MP_LAUNCHRESH
 	global SC4MP_CUSTOMPATH
 
-	# The storage path is made absolute, and kept as a Path
-	#  -> a relative path breaks joining it onto paths that already include it
-	#  -> paths are joined onto it with "/", which only works on a Path
 	SC4MP_LAUNCHPATH = Path(os.path.abspath(config['STORAGE']['storage_path']))
 	SC4MP_LAUNCHRESW = config['SC4']['resw']
 	SC4MP_LAUNCHRESH = config['SC4']['resh']

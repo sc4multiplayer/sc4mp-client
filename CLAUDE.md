@@ -72,7 +72,19 @@ These come from kegsmr's review comments on past pull requests. Check your work 
   (eg. `server_info_0_8()`).
 
 **Tests and testing**
-- Add tests for real behaviour, not for trivial things like the wording of a text file.
+- Only add a test that would catch a real bug. Check it: it must fail without your change and pass with it, and say so in the PR.
+- Test behaviour that matters to players and hosts (savegames, syncing, the protocol, safety checks) through the real code, eg. a real
+  server and real files, rather than mocking the thing being tested.
+- Don't write tests for the wording of a message or a text file, a constant, that a function exists, or anything an existing test
+  already covers. Don't test internal details that would break on a harmless rewrite.
+- Keep tests organized like the ones already there: one file per area (eg. `tests/test_save.py` for pushes, `tests/test_chat.py` for
+  chat), a test class per feature, and the shared helpers in `tests/harness.py` rather than setup copied into each test. Put a new test
+  in the file and class it belongs with; only start a new file for an area that has none. If several tests need the same setup, add a
+  helper method instead of copying it.
+- Name each test after the behaviour it checks (eg. `test_push_claims_tile`), keep it short, and give it one line saying what bug it
+  guards against.
+- If a change can't be checked by an automated test (eg. how something looks, or behaviour in game), don't write a token test for it:
+  say how you tested it by hand instead.
 - Anything visible must be tested on Windows, with screenshots in the PR. Think about Windows 7 too (eg. a fallback that's only used
   on Windows 7).
 - Think about servers on a dynamic IP address, and other players' setups, before changing how servers are found or remembered.

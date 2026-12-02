@@ -3113,10 +3113,9 @@ class ServerLoader(th.Thread):
 				old_eta = None
 				old_eta_display_time = download_start_time + 2
 
-				delete_cache_temp_files()
-
 				# Measure the cache once, rather than before every file, since it can hold thousands of files
 				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				delete_cache_temp_files()
 				cache_size = directory_size(cache_directory)
 
 				# Receive files
@@ -3977,6 +3976,7 @@ class GameMonitor(th.Thread):
 				if not (cache_path.exists() and cache_path.stat().st_size == entry[1]) and entry not in uncached:
 					uncached.append(entry)
 			if uncached:
+				# Delete before listing and measuring the cache, so the leftovers aren't counted or picked for eviction
 				delete_cache_temp_files()
 				size = sum(entry[1] for entry in uncached)
 				needed = [cache_directory / sanitize_directory_name(entry[0]) for _, _, entry in downloads]	# don't evict the cached savegames about to be used
@@ -5332,10 +5332,9 @@ class RegionsRefresher(th.Thread):
 				file_table = ft
 
 
-				delete_cache_temp_files()
-
 				# Measure the cache once, rather than before every file, since it can hold thousands of files
 				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				delete_cache_temp_files()
 				cache_size = directory_size(cache_directory)
 
 				# Receive files

@@ -95,7 +95,7 @@ class GameBundle:
 class MacTestCase(unittest.TestCase):
 	"""The launcher's settings and files in a temporary folder, the player's SimCity 4 folder (`self.user_path`) in the temporary home folder `tests/launcher.py` sets, and a stand-in for the game (`self.game`)."""
 
-	LAUNCHER_STATE = ("sc4mp_config", "SC4MP_CONFIG_PATH", "SC4MP_RESOURCES_PATH", "SC4MP_LAUNCHPATH", "SC4MP_LAUNCHRESW", "SC4MP_LAUNCHRESH", "SC4MP_CUSTOMPATH")
+	LAUNCHER_STATE = ("sc4mp_config", "SC4MP_CONFIG_PATH", "SC4MP_RESOURCES_PATH", "SC4MP_LAUNCHPATH", "SC4MP_LAUNCHRESW", "SC4MP_LAUNCHRESH", "SC4MP_CUSTOMPATH", "sc4mp_launcher_lock")
 
 
 	def setUp(self):
@@ -111,6 +111,11 @@ class MacTestCase(unittest.TestCase):
 
 		self.directory = Path(tempfile.mkdtemp(prefix="sc4mp-test-", dir=launcher.HOME_PATH))
 		self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+
+		# The launcher's lock file is kept away from a launcher that's really running
+		temporary_path = mock.patch.object(tempfile, "tempdir", str(self.directory))
+		temporary_path.start()
+		self.addCleanup(temporary_path.stop)
 
 		stdout = sys.stdout
 		sys.stdout = launcher.Output()

@@ -17,12 +17,12 @@ class GameMonitorTest(launcher.LauncherTestCase):
 	@classmethod
 	def setUpClass(cls):
 
-		super().setUpClass()
-
 		# The SC4MP DLL bridge is for Windows: on a Mac the launcher watches the game's process instead and opens no port, so the game monitor is run as it is on the platforms the bridge is for
 		is_macos = mock.patch.object(launcher.sc4mpclient, "is_macos", return_value=False)
 		is_macos.start()
 		cls.addClassCleanup(is_macos.stop)
+
+		super().setUpClass()
 
 		cls.joined_server = cls.join()
 		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)

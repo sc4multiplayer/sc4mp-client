@@ -3611,6 +3611,13 @@ class ServerLoader(th.Thread):
 
 					# Make the destination directory if necessary, then try to make a symbolic link (fast), and if the required priveleges are not held, copy the file (slower)
 					dest.parent.mkdir(parents=True, exist_ok=True)
+
+					# On Mac, a link into the player's folder would point nowhere once that folder is renamed aside for the game (see `redirect_sc4_user_path`)
+					if is_macos():
+						print(f'- copying "{src}"')
+						shutil.copy(src, dest)
+						continue
+
 					try:
 						os.symlink(src, dest)
 						print(f'- linked "{src}"')
@@ -7849,7 +7856,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.destination_frame.grid(row=4, column=0, columnspan=3, padx=10, pady=10, sticky="we")
 
 		# Folder entry (the full path of the folder the region is exported to, which can't be edited, like the invite link). SimCity 4's own regions folder by default, so the region shows up in single-player
-		self.destination = Path("~/Documents/SimCity 4/Regions").expanduser()
+		self.destination = get_singleplayer_path() / "Regions"
 		self.folder_text = ""
 		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
 		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))

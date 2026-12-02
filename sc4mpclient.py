@@ -13,6 +13,7 @@ import random
 import re
 import shutil
 import socket
+import ssl
 import string
 import struct
 import subprocess
@@ -35,6 +36,12 @@ try:
 	sc4mp_has_pil = True
 except ImportError:
 	sc4mp_has_pil = False
+
+try:
+	import certifi
+	sc4mp_has_certifi = True
+except ImportError:
+	sc4mp_has_certifi = False
 
 from core.config import Config
 from core.database import Database
@@ -512,13 +519,13 @@ def check_updates():
 
 									# Download file (with a timeout so a stalled
 									# connection can't block cancelling forever)
-									download_size = int(urllib.request.urlopen(download_url, timeout=10).headers["Content-Length"])
+									download_size = int(open_url(download_url).headers["Content-Length"])
 									if ui is not None:
 										ui.label["text"] = "Downloading update... (0%)"
 										ui.progress_bar["mode"] = "determinate"
 										ui.progress_bar["maximum"] = download_size
 										ui.progress_bar["value"] = 0
-									with urllib.request.urlopen(download_url, timeout=10) as rfile:
+									with open_url(download_url) as rfile:
 										with open(destination, "wb") as wfile:
 											download_size_downloaded = 0
 											while download_size_downloaded < download_size:
@@ -643,10 +650,19 @@ def get_release_info(version="latest", timeout=10) -> dict:
 		github_api_call = f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/tags/v{version}"
 
 	try:
-		with urllib.request.urlopen(url=github_api_call, timeout=timeout) as url:
+		with open_url(github_api_call, timeout=timeout) as url:
 			return json.load(url)
 	except urllib.error.URLError as e:
-		raise ClientException("GitHub API call timed out.") from e
+		raise ClientException(f"Unable to reach GitHub ({e.reason}).") from e
+
+
+def open_url(url, timeout=10):
+	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
+
+	context = ssl.create_default_context()
+	if sc4mp_has_certifi:
+		context.load_verify_locations(cafile=certifi.where())
+	return urllib.request.urlopen(url, timeout=timeout, context=context)
 
 
 def update_config_constants(config):
@@ -9967,6 +9983,10 @@ class UpdaterUI(tk.Toplevel):
 
 class ReleaseNotesUI(tk.Toplevel):
 
+
+	MAX_BODY_HEIGHT = 400	# pixels, so the window and its Ok button fit on small screens
+
+
 	def __init__(self, version: str, title: str, body: str):
 
 
@@ -10009,9 +10029,13 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.subtitle = ttk.Label(self, text="Release notes")
 			self.subtitle.grid(row=19, column=0, columnspan=99, sticky="w", padx=10, pady=5)
 
-			# Body
-			self.body = tk.Frame(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
-			self.body.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen. The border goes around the canvas and its scrollbar
+			self.border = tk.Frame(self, background="white", highlightbackground="gray", highlightthickness=1)
+			self.border.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			self.canvas = tk.Canvas(self.border, width=400, height=100, background="white", highlightthickness=0)
+			self.canvas.grid(row=0, column=0, sticky="nw")
+			self.body = tk.Frame(self.canvas, width=400, height=100, background="white")
+			self.canvas.create_window(0, 0, window=self.body, anchor="nw")
 			self.body.grid_propagate(0)
 
 			# Body title
@@ -10043,18 +10067,26 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.body.link.grid(row=99, column=0, columnspan=99, padx=10, pady=10, sticky="nw")
 			self.body.link.bind("<Button-1>", lambda e:webbrowser.open_new_tab(SC4MP_RELEASES_URL))
 
-			# Resize body and window to fit content
+			# Resize body and window to fit content, up to a height that fits on small screens
 			sc4mp_ui.update()
 			body_height = self.body.link.winfo_y() + 30
-			window_height = body_height + 75
 			self.body.configure(height=body_height)
-			self.maxsize(420, window_height)
-			self.minsize(420, window_height)
+			canvas_height = min(body_height, self.MAX_BODY_HEIGHT)
+			self.canvas.configure(height=canvas_height, scrollregion=(0, 0, 400, body_height))
+			window_width = 420
+			window_height = canvas_height + 75
 
-			# Scrollbar
-			#scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
-			#self.body.configure(yscrollcommand=self.scrollbar.set)
-			#self.scrollbar.grid(row=20, column=1, padx=0, pady=10)
+			# Scrollbar, only when the release notes don't fit
+			if body_height > self.MAX_BODY_HEIGHT:
+				self.scrollbar = ttk.Scrollbar(self.border, orient="vertical", command=self.canvas.yview)
+				self.scrollbar.grid(row=0, column=1, sticky="ns")
+				self.canvas.configure(yscrollcommand=self.scrollbar.set)
+				self.bind("<MouseWheel>", lambda event: self.canvas.yview_scroll(int(-event.delta / 120), "units"))
+				sc4mp_ui.update()
+				window_width += self.scrollbar.winfo_width()
+
+			self.maxsize(window_width, window_height)
+			self.minsize(window_width, window_height)
 
 			# Ok button
 			self.ok_button = ttk.Button(self, text="Ok", command=self.destroy, default="active")

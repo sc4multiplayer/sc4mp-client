@@ -6,6 +6,8 @@ name: Release
 #  -> if it hasn't been released yet, the builds and the installer are made like setup.bat does on Windows,
 #     and publish.py puts them in a draft release (a draft pre-release from feature)
 #  -> the minor version is set by hand on feature, so feature is left alone until its minor version is newer than main's
+#  -> if there's a newer server list or SC4MP DLL than the ones in the repository, they go into a pull request first,
+#     and the release is only drafted once that's merged, so what's released always matches the source
 # Nothing is merged or published here: the version pull requests are merged and the drafts published by hand
 on:
   push:
@@ -34,7 +36,14 @@ jobs:
     timeout-minutes: 10
 
     outputs:
-      build: ${{ steps.version.outputs.build }}
+      build: ${{ steps.version.outputs.build == 'true' && steps.bundled.outputs.outdated != 'true' }}
+
+    # Who the version and update commits are made by
+    env:
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
 
     steps:
       # All branches with their history, to compare main and feature
@@ -88,6 +97,7 @@ jobs:
               exit 0
             fi
           fi
+          echo "active=true" >> "$GITHUB_OUTPUT"
           python versioning.py
           if git diff --quiet; then
             echo "The version in the code hasn't been released yet, so the release will be drafted."
@@ -103,8 +113,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.next }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "version-$GITHUB_REF_NAME"
           git commit -a -m "Version $VERSION"
           git push --force origin "version-$GITHUB_REF_NAME"
@@ -113,6 +121,32 @@ jobs:
               --body "The version in the code has already been released. Once this is merged, the release workflow drafts the next release."
           else
             gh pr edit "version-$GITHUB_REF_NAME" --title "$TITLE v$VERSION"
+          fi
+
+      # The same updates setup.py makes before building, so a release never has files that aren't in the source.
+      # It starts from the branch again, since the step above may have switched to the version branch.
+      # If the server list or GitHub can't be reached, the release is still drafted, with the files that are in the repository
+      - name: Update the server list and the SC4MP DLL
+        id: bundled
+        if: steps.version.outputs.active
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE: Update the server list and the SC4MP DLL
+        run: |
+          git switch "$GITHUB_REF_NAME"
+          python -c "import core.util as utils; utils.update_server_list(); utils.update_dll()"
+          if git diff --quiet; then
+            echo "The server list and the SC4MP DLL are up to date."
+            exit 0
+          fi
+          echo "outdated=true" >> "$GITHUB_OUTPUT"
+          git switch -c "bundled-$GITHUB_REF_NAME"
+          git commit -a -m "$UPDATE"
+          git push --force origin "bundled-$GITHUB_REF_NAME"
+          if [ "$(gh pr list --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --state open --json number --jq length)" = "0" ]; then
+            gh pr create --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --assignee kegsmr --title "$UPDATE" \
+              --body "There's a newer server list or SC4MP DLL than the ones in the repository. Once this is merged, the release workflow drafts the release with them."
           fi
 
   build:

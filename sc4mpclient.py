@@ -5565,6 +5565,7 @@ class RegionsRefresher(th.Thread):
 		self.ui = ui
 		self.server = server
 		self.bridge = bridge	# when given, the progress is also sent to the game, which shows it in a notice
+		self.bridge_percent = -1	# how far the game's notice was last told the refresh is (-1 before it's known)
 
 		self.setDaemon(True)
 
@@ -5754,8 +5755,9 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar.start(2)
 			self.ui.progress_bar['mode'] = "indeterminate"
 			self.ui.progress_bar['maximum'] = 100
+		# The game's bar stays where it was, so it doesn't drop back to nothing while the refresh finishes after 100%
 		if self.bridge is not None:
-			self.bridge.refresh(text)
+			self.bridge.refresh(text, self.bridge_percent)
 		print(prefix + text)
 		#time.sleep(1) # for testing
 
@@ -5769,7 +5771,8 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar['value'] = value
 			self.ui.progress_bar['maximum'] = maximum
 		if self.bridge is not None:
-			self.bridge.refresh(text, round(100 * value / maximum))
+			self.bridge_percent = round(100 * value / maximum)
+			self.bridge.refresh(text, self.bridge_percent)
 		print(text)
 
 

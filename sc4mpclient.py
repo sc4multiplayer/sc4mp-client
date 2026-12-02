@@ -9967,6 +9967,10 @@ class UpdaterUI(tk.Toplevel):
 
 class ReleaseNotesUI(tk.Toplevel):
 
+
+	MAX_BODY_HEIGHT = 400	# pixels, so the window and its Ok button fit on small screens
+
+
 	def __init__(self, version: str, title: str, body: str):
 
 
@@ -10009,9 +10013,11 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.subtitle = ttk.Label(self, text="Release notes")
 			self.subtitle.grid(row=19, column=0, columnspan=99, sticky="w", padx=10, pady=5)
 
-			# Body
-			self.body = tk.Frame(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
-			self.body.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen
+			self.canvas = tk.Canvas(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
+			self.canvas.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			self.body = tk.Frame(self.canvas, width=400, height=100, background="white")
+			self.canvas.create_window(0, 0, window=self.body, anchor="nw")
 			self.body.grid_propagate(0)
 
 			# Body title
@@ -10043,18 +10049,26 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.body.link.grid(row=99, column=0, columnspan=99, padx=10, pady=10, sticky="nw")
 			self.body.link.bind("<Button-1>", lambda e:webbrowser.open_new_tab(SC4MP_RELEASES_URL))
 
-			# Resize body and window to fit content
+			# Resize body and window to fit content, up to a height that fits on small screens
 			sc4mp_ui.update()
 			body_height = self.body.link.winfo_y() + 30
-			window_height = body_height + 75
 			self.body.configure(height=body_height)
-			self.maxsize(420, window_height)
-			self.minsize(420, window_height)
+			canvas_height = min(body_height, self.MAX_BODY_HEIGHT)
+			self.canvas.configure(height=canvas_height, scrollregion=(0, 0, 400, body_height))
+			window_width = 420
+			window_height = canvas_height + 75
 
-			# Scrollbar
-			#scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
-			#self.body.configure(yscrollcommand=self.scrollbar.set)
-			#self.scrollbar.grid(row=20, column=1, padx=0, pady=10)
+			# Scrollbar, only when the release notes don't fit
+			if body_height > self.MAX_BODY_HEIGHT:
+				self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+				self.scrollbar.grid(row=20, column=1, sticky="ns")
+				self.canvas.configure(yscrollcommand=self.scrollbar.set)
+				self.bind("<MouseWheel>", lambda event: self.canvas.yview_scroll(int(-event.delta / 120), "units"))
+				sc4mp_ui.update()
+				window_width += self.scrollbar.winfo_width()
+
+			self.maxsize(window_width, window_height)
+			self.minsize(window_width, window_height)
 
 			# Ok button
 			self.ok_button = ttk.Button(self, text="Ok", command=self.destroy, default="active")

@@ -43,14 +43,16 @@ jobs:
           fetch-depth: 0
 
       # The next minor version is the one after main's, since feature is merged into main once it's ready.
-      # The trees are compared rather than the commits, since merging main into feature adds commits that change nothing.
+      # Only feature's own changes count, since it was split from main (the three dots):
+      #  -> merging main into feature adds commits that change nothing
+      #  -> while feature is behind main, the two differ, but there's nothing in feature to merge
       # A problem here doesn't stop the release, but still shows as a failed step
       - name: Open the pull request from feature to main
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! git rev-parse --verify --quiet origin/feature > /dev/null || git diff --quiet origin/main origin/feature; then
+          if ! git rev-parse --verify --quiet origin/feature > /dev/null || git diff --quiet origin/main...origin/feature; then
             echo "feature has no changes that main doesn't have."
             exit 0
           fi

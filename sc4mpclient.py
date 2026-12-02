@@ -13,6 +13,7 @@ import random
 import re
 import shutil
 import socket
+import ssl
 import string
 import struct
 import subprocess
@@ -35,6 +36,12 @@ try:
 	sc4mp_has_pil = True
 except ImportError:
 	sc4mp_has_pil = False
+
+try:
+	import certifi
+	sc4mp_has_certifi = True
+except ImportError:
+	sc4mp_has_certifi = False
 
 from core.config import Config
 from core.database import Database
@@ -512,13 +519,13 @@ def check_updates():
 
 									# Download file (with a timeout so a stalled
 									# connection can't block cancelling forever)
-									download_size = int(urllib.request.urlopen(download_url, timeout=10).headers["Content-Length"])
+									download_size = int(open_url(download_url).headers["Content-Length"])
 									if ui is not None:
 										ui.label["text"] = "Downloading update... (0%)"
 										ui.progress_bar["mode"] = "determinate"
 										ui.progress_bar["maximum"] = download_size
 										ui.progress_bar["value"] = 0
-									with urllib.request.urlopen(download_url, timeout=10) as rfile:
+									with open_url(download_url) as rfile:
 										with open(destination, "wb") as wfile:
 											download_size_downloaded = 0
 											while download_size_downloaded < download_size:
@@ -643,10 +650,19 @@ def get_release_info(version="latest", timeout=10) -> dict:
 		github_api_call = f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/tags/v{version}"
 
 	try:
-		with urllib.request.urlopen(url=github_api_call, timeout=timeout) as url:
+		with open_url(github_api_call, timeout=timeout) as url:
 			return json.load(url)
 	except urllib.error.URLError as e:
-		raise ClientException("GitHub API call timed out.") from e
+		raise ClientException(f"Unable to reach GitHub ({e.reason}).") from e
+
+
+def open_url(url, timeout=10):
+	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
+
+	context = ssl.create_default_context()
+	if sc4mp_has_certifi:
+		context.load_verify_locations(cafile=certifi.where())
+	return urllib.request.urlopen(url, timeout=timeout, context=context)
 
 
 def update_config_constants(config):

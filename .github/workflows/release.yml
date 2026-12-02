@@ -187,14 +187,16 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller-versionfile
           python setup.py
 
-      # Inno Setup comes with GitHub's Windows images, but is installed if a newer image leaves it out
+      # The same Inno Setup version the releases were built with by hand, rather than the newer one on GitHub's Windows image
+      #  -> since 6.7, installers refuse to go through folder junctions made without admin rights (error 448),
+      #     which is how some players have moved their Documents folder
+      #  -> the installer is checked afterwards to make sure it really was built with this version
+      #     (Inno Setup 6.1 and 6.2 mark the installers they make "Inno Setup Setup Data (6.1.0)")
       - name: Build the installer
         run: |
-          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-          if [ ! -f "$ISCC" ]; then
-            choco install innosetup -y --no-progress
-          fi
-          "$ISCC" setup.iss
+          choco install innosetup --version 6.2.2 --allow-downgrade --force -y --no-progress
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" setup.iss
+          grep -q -a "Inno Setup Setup Data (6.1.0)" setupbuilds/*.exe
 
       - name: Draft the release
         env:

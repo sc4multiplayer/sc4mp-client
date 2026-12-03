@@ -3717,7 +3717,9 @@ class ServerLoader(th.Thread):
 
 
 class DealChanges(NamedTuple):
-	"""The deals a neighbour made with the open city or cancelled (see `GameMonitor.get_deal_changes`)."""
+	"""
+	The deals a neighbour made with the open city or cancelled (see `GameMonitor.get_deal_changes`).
+	"""
 
 	added: list[int]	# the types of the new deals, from the open city's side
 	removed: list[int]	# the types of the cancelled deals, from the open city's side
@@ -4166,14 +4168,18 @@ class GameMonitor(th.Thread):
 
 
 	def get_day_from_date(self, date: bytes) -> int:
-		"""Returns the day number in a savegame's simulation date subfile.
-		It counts the days since a fixed day long ago, so a later date always has a bigger number."""
+		"""
+		Returns the day number in a savegame's simulation date subfile.
+		It counts the days since a fixed day long ago, so a later date always has a bigger number.
+		"""
 
 		return struct.unpack_from("<L", date, len(date) - self.DATE_SUBFILE_DAY_FROM_END)[0]
 
 
 	def get_day(self, path: Path) -> Optional[int]:
-		"""Returns the day number a savegame's simulation is on (see `get_day_from_date`), or `None` if it can't be read."""
+		"""
+		Returns the day number a savegame's simulation is on (see `get_day_from_date`), or `None` if it can't be read.
+		"""
 
 		date = self.get_date(path)
 		if date is None or len(date) < self.DATE_SUBFILE_DAY_FROM_END:
@@ -4476,8 +4482,10 @@ class GameMonitor(th.Thread):
 
 
 	def defer_download(self, event: dict) -> None:
-		"""Holds back the download of the open city (`event`, like a `save` event) until the game closes it.
-		Only the last one per tile is kept, since the server's latest copy is downloaded then anyway."""
+		"""
+		Holds back the download of the open city (`event`, like a `save` event) until the game closes it.
+		Only the last one per tile is kept, since the server's latest copy is downloaded then anyway.
+		"""
 
 		for other in list(self.deferred_downloads):
 			if (other['region'].lower(), tuple(other['coords'])) == (event['region'].lower(), tuple(event['coords'])):
@@ -4486,10 +4494,12 @@ class GameMonitor(th.Thread):
 
 
 	def is_open_city(self, region: str, coords: tuple) -> bool:
-		"""Whether the city at `coords` in `region` is the one open in game.
+		"""
+		Whether the city at `coords` in `region` is the one open in game.
 		When the open city's tile isn't known yet (eg. its savegame couldn't be read when the game loaded it),
 		it's read from the savegame the game has open. If that fails too, any city in the open city's region counts,
-		since telling the game to reload the open city itself must never happen."""
+		since telling the game to reload the open city itself must never happen.
+		"""
 
 		key = self.open_city_key
 		if key is None:
@@ -4503,7 +4513,8 @@ class GameMonitor(th.Thread):
 
 
 	def is_open_region_downloaded(self, region: str, entries: dict, synced_hashcode: str) -> bool:
-		"""Whether every savegame of the open city's `region` (in lower case) in the server's file table (`entries`, by path) is also on disk,
+		"""
+		Whether every savegame of the open city's `region` (in lower case) in the server's file table (`entries`, by path) is also on disk,
 		other than the server's copy of the open city itself (`synced_hashcode`), which SC4 keeps open so it can't be replaced.
 
 		When a neighbour saves, the server changes the open city's copy too (eg. a deal the neighbour made with it),
@@ -4512,7 +4523,8 @@ class GameMonitor(th.Thread):
 		and the server would drop the neighbour's change that the game never got.
 		So a neighbour download that is waiting to be tried again, or was kept as it is on disk
 		(eg. it has changes that couldn't be pushed) holds back the confirmation until a later download.
-		One that failed in another way isn't tried again, so it holds it back until the game loads a city again."""
+		One that failed in another way isn't tried again, so it holds it back until the game loads a city again.
+		"""
 
 		if region in self.unsynced_regions:
 			return False
@@ -4800,9 +4812,11 @@ class GameMonitor(th.Thread):
 
 
 	def is_claim_limit_reached(self, path: str, entry: dict | None) -> bool:
-		"""Whether the player already has as many cities as the server allows in the region of the city saved at `path` (its
+		"""
+		Whether the player already has as many cities as the server allows in the region of the city saved at `path` (its
 		`entry` in the region's database), so a city they found or take over there won't be saved. By the same rule as the
-		server's: the player's claims in the region, not counting this tile if it's theirs."""
+		server's: the player's claims in the region, not counting this tile if it's theirs.
+		"""
 
 		max_region_claims = getattr(self.server, "max_region_claims", None)
 		if max_region_claims is None:
@@ -4841,7 +4855,9 @@ class GameMonitor(th.Thread):
 
 
 	def set_loaded_hashcode(self, path: str) -> None:
-		"""Remembers the md5 of the savegame the game loaded (at `path`, reported by the SC4MP DLL), which the city's next push starts from."""
+		"""
+		Remembers the md5 of the savegame the game loaded (at `path`, reported by the SC4MP DLL), which the city's next push starts from.
+		"""
 
 		if not path:
 			return	# an older DLL, which doesn't send the savegame's path
@@ -4861,8 +4877,10 @@ class GameMonitor(th.Thread):
 
 
 	def update_open_city_key(self, path: str) -> None:
-		"""Notes the tile of the open city again once the game saved it (at `path`),
-		since it isn't known when the game loaded the city without a savegame it could read (eg. a city founded on an empty tile)."""
+		"""
+		Notes the tile of the open city again once the game saved it (at `path`),
+		since it isn't known when the game loaded the city without a savegame it could read (eg. a city founded on an empty tile).
+		"""
 
 		key = self.get_city_key(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name)
 		if key is None:
@@ -4872,11 +4890,13 @@ class GameMonitor(th.Thread):
 
 
 	def confirm_synced(self, hashcode: str) -> None:
-		"""Called when the SC4MP DLL says the game has what the neighbours changed in the server's copy of the open city
+		"""
+		Called when the SC4MP DLL says the game has what the neighbours changed in the server's copy of the open city
 		with md5 `hashcode` (eg. their connections and deals).
 
 		The city's next push then starts from that copy. So the server takes what the mayor removes or cancels after this
-		as removed on purpose, and doesn't bring back what they already removed."""
+		as removed on purpose, and doesn't bring back what they already removed.
+		"""
 
 		with self.hashcodes_lock:
 			key = self.open_city_key
@@ -4886,7 +4906,9 @@ class GameMonitor(th.Thread):
 
 
 	def start_saving(self) -> None:
-		"""Keeps what the game has when it starts saving, since the SC4MP DLL may say it has more while the push is under way."""
+		"""
+		Keeps what the game has when it starts saving, since the SC4MP DLL may say it has more while the push is under way.
+		"""
 
 		with self.hashcodes_lock:
 			self.save_base_hashcodes = dict(self.loaded_hashcodes)
@@ -4906,7 +4928,9 @@ class GameMonitor(th.Thread):
 
 
 	def replace_city(self, region_path: Path, coords: tuple, cache_path: Path, relpath: str) -> bool:
-		"""Replaces the savegame at the given coordinates with a downloaded one. Returns whether it did, since what the neighbour changed is only news to the game and the player once its savegame has it."""
+		"""
+		Replaces the savegame at the given coordinates with a downloaded one. Returns whether it did, since what the neighbour changed is only news to the game and the player once its savegame has it.
+		"""
 
 		hashcode = cache_path.name
 
@@ -5063,10 +5087,12 @@ class GameMonitor(th.Thread):
 
 
 	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
-		"""The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go
+		"""
+		The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go
 		into the city open in game, as `(type, x, z)`, where `x` and `z` are the open city's cell they come in at.
 		Connections the open city made itself don't count (the neighbour's end of them is saved when the neighbour next
-		saves). Empty if no city in that region is open, or if anything can't be read."""
+		saves). Empty if no city in that region is open, or if anything can't be read.
+		"""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -5128,9 +5154,11 @@ class GameMonitor(th.Thread):
 
 
 	def get_removed_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
-		"""The connections into the city open in game that the local copy of a city at `coords` has and its downloaded
+		"""
+		The connections into the city open in game that the local copy of a city at `coords` has and its downloaded
 		savegame (at `cache_path`) doesn't, as the open city's own end of them: `(type, x, z)` as in its region view, with
-		the cell just outside its edge. Empty if no city in that region is open, or if anything can't be read."""
+		the cell just outside its edge. Empty if no city in that region is open, or if anything can't be read.
+		"""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -5177,7 +5205,9 @@ class GameMonitor(th.Thread):
 
 
 	def show_removed_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]]) -> None:
-		"""Tells the player that the downloaded city removed its end of connections to the open one, and the SC4MP DLL, which removes the open city's end of them."""
+		"""
+		Tells the player that the downloaded city removed its end of connections to the open one, and the SC4MP DLL, which removes the open city's end of them.
+		"""
 
 		city_name = ""
 		mayor_name = ""
@@ -5199,9 +5229,11 @@ class GameMonitor(th.Thread):
 
 
 	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]], loaded: bool = False) -> None:
-		"""Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the
+		"""
+		Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the
 		open city's end of them. With `loaded`, the city was loaded with them (from the neighbour's savegame at
-		`cache_path`), so they're already built."""
+		`cache_path`), so they're already built.
+		"""
 
 		city_name = ""
 		mayor_name = ""
@@ -5235,7 +5267,9 @@ class GameMonitor(th.Thread):
 
 
 	def describe_connections(self, connections: list[tuple[int, int, int]]) -> str:
-		"""Eg. "a road" or "2 roads and a power line"."""
+		"""
+		Eg. "a road" or "2 roads and a power line".
+		"""
 
 		counts = {}
 		for connection_type, _, _ in connections:
@@ -5285,15 +5319,19 @@ class GameMonitor(th.Thread):
 
 
 	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> set[int]:
-		"""The types of the deals between the cities at `city_coords` and `neighbor_coords` (their top left tiles, with their
+		"""
+		The types of the deals between the cities at `city_coords` and `neighbor_coords` (their top left tiles, with their
 		sizes in tiles) in a savegame's region view, from the first city's side. A deal has the tile of the cell at each
-		end of its connection, which may be any tile of a large city."""
+		end of its connection, which may be any tile of a large city.
+		"""
 
 		return set(self.get_deal_terms(region_view, city_coords, neighbor_coords, city_size, neighbor_size))
 
 
 	def get_deal_terms(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> dict[int, tuple[int, int]]:
-		"""The same deals as `get_deals_with`, with each one's amount (eg. MWh of power) and monthly price in simoleons, as `(amount, price)`."""
+		"""
+		The same deals as `get_deals_with`, with each one's amount (eg. MWh of power) and monthly price in simoleons, as `(amount, price)`.
+		"""
 
 		def in_city(x, z, coords, size):
 			return coords[0] <= x < coords[0] + size and coords[1] <= z < coords[1] + size
@@ -5315,14 +5353,16 @@ class GameMonitor(th.Thread):
 
 
 	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path) -> Optional[DealChanges]:
-		"""The deals a neighbour made with the city open in game, or cancelled.
+		"""
+		The deals a neighbour made with the city open in game, or cancelled.
 
 		The neighbour is the downloaded savegame at `cache_path`, whose local copy is at `coords`.
 		Added deals are the ones the download has and the local copy doesn't. Removed deals are the other way round.
 		A deal the open city already had when it was loaded or last pushed (eg. one its mayor made),
 		or that was added to it live, isn't new.
 		A deal the open city doesn't have (eg. one its mayor cancelled) can't be cancelled.
-		Returns `None` if nothing changed, no city in that region is open, or a savegame can't be read."""
+		Returns `None` if nothing changed, no city in that region is open, or a savegame can't be read.
+		"""
 
 		open_path = self.bridge.open_city_path
 		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
@@ -5359,9 +5399,11 @@ class GameMonitor(th.Thread):
 
 
 	def show_deal_changes(self, coords: tuple, neighbor_path: Path, added: list[int], removed: list[int], city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
-		"""Tells the player about deals the neighbour (whose savegame is at `neighbor_path`) made with the open city or
+		"""
+		Tells the player about deals the neighbour (whose savegame is at `neighbor_path`) made with the open city or
 		cancelled, and the SC4MP DLL, which adds or cancels them. With `loaded`, the city was loaded with them, so the game
-		already has them."""
+		already has them.
+		"""
 
 		city_name = ""
 		mayor_name = ""
@@ -5413,7 +5455,9 @@ class GameMonitor(th.Thread):
 
 
 	def show_loaded_neighbor_changes(self) -> None:
-		"""When the game has loaded a city, tells the player about the connections and deals its neighbours made with it since it was last saved, which SC4 built or added when it loaded the city."""
+		"""
+		When the game has loaded a city, tells the player about the connections and deals its neighbours made with it since it was last saved, which SC4 built or added when it loaded the city.
+		"""
 
 		path = self.loaded_city_path
 		self.loaded_city_path = None
@@ -5482,9 +5526,11 @@ class GameMonitor(th.Thread):
 
 
 	def remember_own_cities(self, city_paths: list[Path]) -> None:
-		"""Keeps the region views of the cities the server just took from the player (see `own_city_views`). They have the
+		"""
+		Keeps the region views of the cities the server just took from the player (see `own_city_views`). They have the
 		deals added live too, as the player kept or cancelled them, so those aren't remembered apart anymore: a deal the
-		player cancelled isn't one a neighbour can call off."""
+		player cancelled isn't one a neighbour can call off.
+		"""
 
 		self.live_deals.clear()	# only the open city has any, and it's the one pushed
 		for city_path in city_paths:
@@ -5498,9 +5544,11 @@ class GameMonitor(th.Thread):
 
 
 	def load_own_city_deals(self) -> dict[tuple, dict]:
-		"""The deals of the player's own cities on this server as they last pushed or loaded them (see `own_city_views`), as
+		"""
+		The deals of the player's own cities on this server as they last pushed or loaded them (see `own_city_views`), as
 		region views with only their deals. They're kept between launches, so a deal a neighbour made while the launcher
-		was closed is still news when the player loads the city."""
+		was closed is still news when the player loads the city.
+		"""
 
 		views = {}
 		try:
@@ -5514,7 +5562,9 @@ class GameMonitor(th.Thread):
 
 
 	def save_own_city_deals(self) -> None:
-		"""Keeps the deals of `own_city_views` for the next launch (see `load_own_city_deals`)."""
+		"""
+		Keeps the deals of `own_city_views` for the next launch (see `load_own_city_deals`).
+		"""
 
 		try:
 			path = Path(SC4MP_LAUNCHPATH) / "_Database" / "own_city_deals.json"
@@ -5530,8 +5580,10 @@ class GameMonitor(th.Thread):
 
 
 	def get_city_key(self, city_path: Path):
-		"""The region (in lower case) and tile of the city in a savegame, or `None` if it can't be read. It keys
-		`loaded_hashcodes` instead of the file name, since SC4 renames a city's savegame when it first saves it."""
+		"""
+		The region (in lower case) and tile of the city in a savegame, or `None` if it can't be read. It keys
+		`loaded_hashcodes` instead of the file name, since SC4 renames a city's savegame when it first saves it.
+		"""
 
 		try:
 			with SC4Savegame(city_path, error_callback=None) as savegame:
@@ -6250,9 +6302,11 @@ class GameBridge(th.Thread):
 
 
 	def autosave(self, path: str, now: bool = False) -> None:
-		"""Has the DLL save the open city (saved at `path`), which is the player's, every so often without the save dialog, if
+		"""
+		Has the DLL save the open city (saved at `path`), which is the player's, every so often without the save dialog, if
 		the player wants it to (see the `autosave` setting), and right away with `now`. The saves are pushed like any
-		other."""
+		other.
+		"""
 
 		if not path or not sc4mp_config["GENERAL"]["autosave"] or self.game_monitor.guest:
 			return
@@ -6261,9 +6315,11 @@ class GameBridge(th.Thread):
 
 
 	def ask_to_claim(self, path: str, name: str, entry: dict) -> None:
-		"""Has the DLL ask the player whether to claim the city they opened (saved at `path`), which another mayor founded
+		"""
+		Has the DLL ask the player whether to claim the city they opened (saved at `path`), which another mayor founded
 		(its `entry` in the region's database) and whose claim expired or who never claimed it. If they do, the DLL saves
-		it right away, so it's claimed without saving by hand, and then autosaves it (see `autosave`)."""
+		it right away, so it's claimed without saving by hand, and then autosaves it (see `autosave`).
+		"""
 
 		if entry.get("owner") is None:
 			text = f"{name} isn't claimed by anyone."
@@ -6279,9 +6335,11 @@ class GameBridge(th.Thread):
 
 
 	def claim_established(self, path: str, name: str) -> None:
-		"""Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then
+		"""
+		Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then
 		autosaves it (see `autosave`). Not one another mayor has claimed, nor one in a region where the player is at the
-		claim limit, since the server would refuse every save. Checked in the background, since it asks the server."""
+		claim limit, since the server would refuse every save. Checked in the background, since it asks the server.
+		"""
 
 		if not path:
 			return	# an older DLL, which doesn't send the savegame's path
@@ -6314,7 +6372,9 @@ class GameBridge(th.Thread):
 
 
 	def warn_claim_limit(self, name: str) -> None:
-		"""Tells the player in game that they're at the region's claim limit, so the city they opened (`name`), which isn't theirs, won't be saved to the server if they found or take over a city there."""
+		"""
+		Tells the player in game that they're at the region's claim limit, so the city they opened (`name`), which isn't theirs, won't be saved to the server if they found or take over a city there.
+		"""
 
 		max_region_claims = self.game_monitor.server.max_region_claims
 		cities = "1 city"
@@ -6344,7 +6404,8 @@ class GameBridge(th.Thread):
 
 
 	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int, loaded: bool = False) -> None:
-		"""Tells the game that a neighbour built new connections to the open city, so the SC4MP DLL builds the open city's end of them.
+		"""
+		Tells the game that a neighbour built new connections to the open city, so the SC4MP DLL builds the open city's end of them.
 
 		- `coords`: the neighbour's tile
 		- `advisor`: who tells the player: "road", "highway", "rail", "subway", "monorail", "power", "water",
@@ -6354,7 +6415,8 @@ class GameBridge(th.Thread):
 		- `cell_x`, `cell_z`: the open city's cell where one of them comes in, which the advice links to
 		- `text`: the line for chat, only with the first advisor
 		- `title`: the title of the notice that shows `text` if the advisor can't say it
-		- `loaded`: the city was loaded with them, so they're already built and only the advisor speaks"""
+		- `loaded`: the city was loaded with them, so they're already built and only the advisor speaks
+		"""
 
 		if not self.open_city_path:
 			return
@@ -6362,8 +6424,10 @@ class GameBridge(th.Thread):
 
 
 	def neighbor_connections_removed(self, coords: tuple, text: str, connections: list[tuple[int, int, int]]) -> None:
-		"""Tells the game that the open city's neighbour at `coords` removed its end of `connections` to it, as the open
-		city's own end of them (`(type, x, z)`), so the SC4MP DLL removes them, then shows `text` in chat."""
+		"""
+		Tells the game that the open city's neighbour at `coords` removed its end of `connections` to it, as the open
+		city's own end of them (`(type, x, z)`), so the SC4MP DLL removes them, then shows `text` in chat.
+		"""
 
 		if not self.open_city_path:
 			return
@@ -6371,15 +6435,19 @@ class GameBridge(th.Thread):
 
 
 	def synced(self, hashcode: str) -> None:
-		"""Asks the SC4MP DLL to answer once the game has what was sent before (see `GameMonitor.confirm_synced`)."""
+		"""
+		Asks the SC4MP DLL to answer once the game has what was sent before (see `GameMonitor.confirm_synced`).
+		"""
 
 		self.send({'type': 'synced', 'hashcode': hashcode})
 
 
 	def neighbor_saved(self, region: str, coords: tuple) -> None:
-		"""Tells the game that the savegame of the city at `coords` in `region` was replaced, if a city in that region is
+		"""
+		Tells the game that the savegame of the city at `coords` in `region` was replaced, if a city in that region is
 		open, so the SC4MP DLL reloads it and the open city sees what changed there (eg. power to spare for a deal)
-		straight away."""
+		straight away.
+		"""
 
 		if not self.open_city_path or PureWindowsPath(self.open_city_path).parent.name.lower() != region.lower():
 			return
@@ -6387,7 +6455,8 @@ class GameBridge(th.Thread):
 
 
 	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
-		"""Tells the game that a neighbour made new deals with the open city or cancelled some, so the SC4MP DLL adds or cancels them.
+		"""
+		Tells the game that a neighbour made new deals with the open city or cancelled some, so the SC4MP DLL adds or cancels them.
 
 		- `coords`: the neighbour's tile
 		- `added`, `removed`: the types of the new and cancelled deals, from the open city's side
@@ -6396,7 +6465,8 @@ class GameBridge(th.Thread):
 		- `city_coords`, `city_size`, `neighbor_size`: the open city's tile, and both cities' sizes in tiles
 		- `text`: the line for chat
 		- `title`: the title of the notice that shows `text` if the advisor can't say it
-		- `loaded`: the city was loaded with them, so the game already has them and only the advisor speaks"""
+		- `loaded`: the city was loaded with them, so the game already has them and only the advisor speaks
+		"""
 
 		if not self.open_city_path:
 			return
@@ -6456,9 +6526,11 @@ class GameBridge(th.Thread):
 
 
 	def refresh(self, text: str, percent: int = -1) -> None:
-		"""Sends how far the region refresh is (eg. "Refreshing regions... (42%)", and `percent` from 0 to 100, or -1 when it
+		"""
+		Sends how far the region refresh is (eg. "Refreshing regions... (42%)", and `percent` from 0 to 100, or -1 when it
 		can't tell yet) to the game, which shows it in a notice like the refresh window, in the game instead of over it. An
-		empty `text` removes it. Older DLLs ignore it."""
+		empty `text` removes it. Older DLLs ignore it.
+		"""
 
 		self.send({'type': 'refresh', 'text': text, 'percent': percent})
 

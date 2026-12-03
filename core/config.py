@@ -38,7 +38,11 @@ class Config:
 								self.data[section_name][item_name] = None
 							else:
 								t = type(self.data[section_name][item_name])
-								self.data[section_name][item_name] = t(from_file)
+								# On/off settings are read like `configparser` reads them (eg. yes, off or 0), since `bool()` of any text but "" is true
+								if t is bool:
+									self.data[section_name][item_name] = parser.BOOLEAN_STATES[from_file.lower()]
+								else:
+									self.data[section_name][item_name] = t(from_file)
 						except (configparser.NoSectionError, configparser.NoOptionError):
 							print(f"[WARNING] Option \"{item_name}\" missing from section \"{section_name}\" of the config file at \"{self.PATH}\". Using default value.")
 						except Exception as e:

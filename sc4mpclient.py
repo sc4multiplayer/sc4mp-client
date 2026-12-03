@@ -5077,13 +5077,16 @@ class GameMonitor(th.Thread):
 		return cities
 
 
-	# The connection types that are networks SC4 builds at the border, as the server's sync reads them (not ferries)
-	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "street", 11: "monorail", 12: "ground highway"}
+	# The connection types that are networks SC4 builds at the border, as the server's sync reads them
+	#  -> 9 is left out: SC4 adds it wherever water meets the border, so it isn't a network
+	#  -> 10 is the NAM's RHW (on the dirt road network it took over), named a highway since that's what it is in game
+	#  -> streets and one-way roads make no connections, so they have no type here
+	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "highway", 11: "monorail", 12: "ground highway"}
 
 	# The advice that tells the player about a new connection in game, by type: the transportation advisor's for each
 	# kind of network, and the utilities advisor's for power and water (the transportation advisor's general one for the
 	# rest)
-	CONNECTION_ADVISORS = {1: "rail", 2: "road", 3: "highway", 4: "power", 5: "water", 6: "subway", 7: "rail", 8: "road", 10: "road", 11: "monorail", 12: "highway"}
+	CONNECTION_ADVISORS = {1: "rail", 2: "road", 3: "highway", 4: "power", 5: "water", 6: "subway", 7: "rail", 8: "road", 10: "highway", 11: "monorail", 12: "highway"}
 
 
 	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:

@@ -1,6 +1,7 @@
 """The game monitor, which runs while the player is in the game: it pushes the cities they save and downloads the ones other players save."""
 
 import shutil
+import time
 import types
 import unittest
 
@@ -43,6 +44,66 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(tile["city_name"], "Llamaville")
 		self.assertEqual(tile["hashcode"], harness.md5(path))
 
+		# So it's the player's, and the DLL autosaves it from now on
+		message = self.dll.wait_for("autosave", path=str(path))
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertEqual(message["minutes"], 15)
+		self.assertFalse(message["now"])
+
+		# Its deals are kept as the player's (see `GameMonitor.own_city_views`).
+		# Checked after the autosave message, which comes after they're kept,
+		# while the "Saved successfully" message comes before.
+		self.assertIn((harness.DEFAULT_REGION.lower(), (4, 4)), self.game_monitor.own_city_views)
+
+
+	def test_established_city_is_saved_to_claim_it(self):
+
+		# The game's savegame of the empty tile, as the player found it (unchanged, so the launcher doesn't push it as a save)
+		path = launcher.local_savegame_path(16, 4)
+
+		self.dll.send(type="city_established", name="Newville", path=str(path))
+
+		message = self.dll.wait_for("autosave", path=str(path), now=True)
+		self.assertIsNotNone(message, self.dll.messages)
+
+
+	def test_city_on_a_tile_without_savegame_is_saved_to_claim_it(self):
+
+		# A tile with no savegame (eg. in a region without placeholder cities), where the game names the city's savegame before it writes it (sc4multiplayer/sc4mp-server#361)
+		path = launcher.local_savegame_path(16, 4).parent / "City - New City.sc4"
+		self.assertFalse(path.exists())
+
+		self.dll.send(type="city_established", name="New City", path=str(path))
+
+		message = self.dll.wait_for("autosave", path=str(path), now=True)
+		self.assertIsNotNone(message, self.dll.messages)
+
+
+	def test_expired_city_asks_to_claim_it(self):
+
+		# A city another mayor founded, whose claim expired
+		path = launcher.local_savegame_path(20, 4)
+		self.game_monitor.bridge.ask_to_claim(str(path), "Oldtown", {"owner": harness.hash_user_id("bob"), "mayor_name": "Bob"})
+
+		# The DLL asks the player, and saves it right away if they claim it, then autosaves it
+		message = self.dll.wait_for("claim_prompt", path=str(path))
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertEqual(message["title"], "Abandoned city")
+		self.assertEqual(message["text"], "Mayor Bob's claim on Oldtown has expired. Claim it to make it yours.")
+		self.assertEqual(message["minutes"], 15)
+
+
+	def test_chat_reaches_the_game_with_its_time(self):
+
+		before = time.time()
+		self.server.chat("gina", "Hello from Gina")
+
+		# The game gets when it was sent, for its chat panel's day dividers
+		message = self.dll.wait_for("notify", text_start="Defacto: Hello from Gina")
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertGreaterEqual(message["time"], int(before) - 1)
+		self.assertLessEqual(message["time"], time.time() + 1)
+
 
 	def test_other_players_city_is_downloaded(self):
 
@@ -58,6 +119,25 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# Bob's city isn't pushed back as if the player had saved it
 		self.assertEqual(self.server.tile(12, 12)["owner"], harness.hash_user_id("bob"))
+
+
+	def test_refused_city_isnt_remembered(self):
+		"""A city the server refuses isn't the player's, so its deals aren't kept as theirs (see `GameMonitor.own_city_views`)."""
+
+		path = launcher.local_savegame_path(8, 4)
+
+		# Carol's city (not Bob's, who may have his one city in the region already), once the launcher has it
+		savegame = harness.make_savegame(self.server.savegame_path(8, 4), self.temporary_directory() / "city.sc4", city="Carolville", mayor="Carol", date=2)
+		self.assertEqual(self.server.push("carol", [savegame]), "ok")
+		self.assertTrue(harness.wait_for(lambda: harness.md5(path) == harness.md5(savegame), timeout=40, interval=0.2), "The launcher didn't download the other player's city.")
+
+		# The player saves it anyway
+		self.dll.send(type="pre_save", name="Carolville")
+		harness.make_savegame(path, path, city="Carolville", mayor="Alice", date=3)
+		self.dll.send(type="saved", name="Carolville", path=str(path))
+
+		self.assertIsNotNone(self.dll.wait_for("alert", text_start="Save push failed! "), self.dll.messages)
+		self.assertNotIn((harness.DEFAULT_REGION.lower(), (8, 4)), self.game_monitor.own_city_views)
 
 
 	def test_save_not_pushed_yet_isnt_replaced(self):
@@ -76,8 +156,8 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		shutil.copy(server_copy, cache_path)
 
 		# Only the game monitor's own state that `replace_city` uses, so the running game monitor isn't touched
-		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={})
-		for name in ("replace_city", "get_city_hashcode"):
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, pushed_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
 			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
 		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
 
@@ -90,8 +170,108 @@ class GameMonitorTest(launcher.LauncherTestCase):
 
 		# Once the launcher has seen it (and pushed it), the download goes through
 		game_monitor.cities[path] = saved
-		game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}")
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}"))
 		self.assertEqual(harness.md5(path), harness.md5(server_copy))
+
+		# Then it's up to date, so it isn't replaced again, and what the download changed isn't told about twice
+		self.assertFalse(game_monitor.replace_city(region_path, (16, 16), cache_path, f"{harness.DEFAULT_REGION}/{path.name}"))
+
+
+	def test_older_copy_isnt_downloaded(self):
+		"""A download never takes a city back in game time, so an older copy from the server can't undo what the player built since."""
+
+		directory = self.temporary_directory()
+		region_path = directory / "Regions" / harness.DEFAULT_REGION
+		region_path.mkdir(parents=True)
+		template = self.server.savegame_path(16, 16)
+		path = harness.make_savegame(template, region_path / "City - Alpacaville.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=2451600)
+
+		def server_copy(date):
+			copy = harness.make_savegame(template, directory / "server.sc4", x=16, y=16, city="Alpacaville", mayor="Alice", date=date)
+			cache_path = directory / "_Cache" / harness.md5(copy)
+			cache_path.parent.mkdir(exist_ok=True)
+			shutil.copy(copy, cache_path)
+			return cache_path
+
+		# The player saved it on that day, and the server took it
+		game_monitor = types.SimpleNamespace(cities={path: harness.md5(path)}, unpushed_cities=set(), city_hashcode_cache={}, city_dates={}, pushed_dates={}, DATE_SUBFILE=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE, DATE_SUBFILE_DAY_FROM_END=launcher.sc4mpclient.GameMonitor.DATE_SUBFILE_DAY_FROM_END)
+		for name in ("replace_city", "get_city_hashcode", "get_day", "get_day_from_date", "get_date"):
+			setattr(game_monitor, name, types.MethodType(getattr(launcher.sc4mpclient.GameMonitor, name), game_monitor))
+		game_monitor.save_offline_regions = lambda city_paths: None	# not what this tests
+		game_monitor.pushed_dates[path] = game_monitor.get_date(path)
+		self.assertEqual(game_monitor.get_day(path), 2451600)
+
+		# A copy from a day before isn't downloaded
+		saved = harness.md5(path)
+		self.assertFalse(game_monitor.replace_city(region_path, (16, 16), server_copy(2451599), f"{harness.DEFAULT_REGION}/{path.name}"))
+		self.assertEqual(harness.md5(path), saved)
+
+		# A copy from a day after is
+		newer = server_copy(2451601)
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), newer, f"{harness.DEFAULT_REGION}/{path.name}"))
+		self.assertEqual(harness.md5(path), newer.name)
+
+		# Its date is noted, to tell whether the player saved it next time it changes
+		self.assertEqual(game_monitor.get_day_from_date(game_monitor.city_dates[path]), 2451601)
+
+		# A save the server refused isn't kept from being replaced: only saves it took are (see `GameMonitor.save`)
+		game_monitor.pushed_dates.clear()
+		game_monitor.city_dates[path] = game_monitor.get_date(harness.make_savegame(template, directory / "refused.sc4", x=16, y=16, date=2451700))
+		self.assertTrue(game_monitor.replace_city(region_path, (16, 16), server_copy(2451602), f"{harness.DEFAULT_REGION}/{path.name}"))
+
+
+class ClaimLimitTest(launcher.LauncherTestCase):
+	"""With its own server, since the player's claims count against the region's limit (one city by default)."""
+
+
+	@classmethod
+	def setUpClass(cls):
+
+		super().setUpClass()
+
+		cls.joined_server = cls.join()
+		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
+
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.addClassCleanup(cls.dll.close)
+
+
+	def claim_first_city(self):
+		"""The player's one city in the region, the same in every test, so it doesn't matter which runs first."""
+
+		savegame = harness.make_savegame(self.server.savegame_path(0, 0), self.temporary_directory() / "city.sc4", city="Firstville", mayor="Alice", date=2)
+		self.assertEqual(self.server.push(self.joined_server.user_id, [savegame]), "ok")
+		shutil.copy(savegame, launcher.local_savegame_path(0, 0))	# as the player saved it
+
+
+	def test_warned_at_the_claim_limit(self):
+
+		self.claim_first_city()
+
+		# Their own city isn't warned about
+		self.dll.send(type="city_loaded", name="Firstville", path=str(launcher.local_savegame_path(0, 0)))
+		self.assertIsNone(self.dll.wait_for("alert", timeout=5), self.dll.messages)
+
+		# An empty tile is, since a city founded there won't be saved
+		self.dll.send(type="city_loaded", name="New City", path=str(launcher.local_savegame_path(8, 8)))
+		alert = self.dll.wait_for("alert", title="Claim Limit Reached")
+		self.assertIsNotNone(alert, self.dll.messages)
+		self.assertIn("(1 city)", alert["text"])
+
+
+	def test_established_city_isnt_saved_at_the_claim_limit(self):
+		"""A city the player founds at the claim limit isn't saved to claim it, since the server would refuse it, and every autosave after."""
+
+		self.claim_first_city()
+
+		# On an empty tile with a savegame, and on one without (see `test_city_on_a_tile_without_savegame_is_saved_to_claim_it`)
+		path = launcher.local_savegame_path(16, 4)
+		new_path = path.parent / "City - New City.sc4"
+		self.dll.send(type="city_established", name="Newville", path=str(path))
+		self.dll.send(type="city_established", name="New City", path=str(new_path))
+
+		self.assertIsNone(self.dll.wait_for("autosave", path=str(path), timeout=5), self.dll.messages)
+		self.assertIsNone(self.dll.wait_for("autosave", path=str(new_path), timeout=1), self.dll.messages)
 
 
 if __name__ == "__main__":

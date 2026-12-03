@@ -39,5 +39,22 @@ class JoinTest(launcher.LauncherTestCase):
 		self.assertTrue((storage_path / "Regions" / "_Refresh" / "region.ini").exists())
 
 
+	def test_join_uses_the_settings_last_used_on_the_server(self):
+		"""Guards against the game's settings for a server (eg. its resolution) being lost when joining it again."""
+
+		server = self.launcher.Server(harness.HOST, self.server.port)
+		loader = self.launcher.ServerLoader(None, server)
+		loader.fetch_server()
+
+		storage_path = Path(self.launcher.SC4MP_LAUNCHPATH)
+		server_config_path = storage_path / "_Configs" / f"{server.server_id}.cfg"
+		server_config_path.parent.mkdir(parents=True, exist_ok=True)
+		server_config_path.write_bytes(b"settings last used on this server")
+
+		loader.prep_config()
+
+		self.assertEqual((storage_path / "SimCity 4.cfg").read_bytes(), b"settings last used on this server")
+
+
 if __name__ == "__main__":
 	unittest.main()

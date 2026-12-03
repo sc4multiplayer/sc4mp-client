@@ -40,6 +40,13 @@ def main():
 	except Exception as e:
 		print(f"- failed to update server list {e}!")
 
+	# Update the SC4MP DLL
+	print("Updating the SC4MP DLL...")
+	try:
+		print(f"- using release {utils.update_dll()}")
+	except Exception as e:
+		print(f"- failed to update the SC4MP DLL {e}!")
+
 	# Make distribution directory if it does not yet exist
 	print(f"Preparing distribution directory at \"{DIST}\"...")
 	if not os.path.exists(DIST):

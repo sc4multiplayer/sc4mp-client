@@ -16,16 +16,25 @@ import string
 import struct
 import subprocess
 import sys
+import time
+import ssl
 import threading as th
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Callable
 
 try:
 	import requests
 except ImportError:
 	pass
+
+try:
+	import certifi
+	sc4mp_has_certifi = True
+except ImportError:
+	sc4mp_has_certifi = False
 
 
 #TODO add MacOS compatibility
@@ -222,6 +231,33 @@ def update_server_list(maximum=100):
 		# Write the remaining lines back to the file
 		with server_file.open("w") as file:
 			file.writelines(lines)
+
+
+def update_dll():
+	"""
+	Downloads the SC4MP DLL (`sc4mp.dll` and `sc4mp-dll-ui.dat`) from the latest
+	sc4mp-dll release into the `resources` folder, and returns the release's tag.
+	To be used in release workflows only!
+	"""
+
+	URL = "https://api.github.com/repos/sc4multiplayer/sc4mp-dll/releases/latest"
+	FILENAMES = ["sc4mp.dll", "sc4mp-dll-ui.dat"]
+
+	response = requests.get(URL)
+	response.raise_for_status()
+
+	release = response.json()
+	assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+
+	for filename in FILENAMES:
+
+		response = requests.get(assets[filename])
+		response.raise_for_status()
+
+		with (Path("resources") / filename).open("wb") as file:
+			file.write(response.content)
+
+	return release["tag_name"]
 
 
 def format_title(title: str, version=None) -> str:
@@ -444,6 +480,15 @@ def get_public_ip_address(timeout=10):
 		return None
 	
 
+def open_url(url, timeout=10):
+	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
+
+	context = ssl.create_default_context()
+	if sc4mp_has_certifi:
+		context.load_verify_locations(cafile=certifi.where())
+	return urllib.request.urlopen(url, timeout=timeout, context=context)
+
+
 def has_powershell():
 	"""Checks if PowerShell is available."""
 
@@ -490,6 +535,13 @@ def publish_release(repo, token, version, target="main", name="", body="",
 
 	if release:
 		if release["draft"]:
+			# The new draft keeps the title and the notes written in the old one
+			#  -> the release workflow drafts the release again after each push, and would erase them every time
+			#  -> but not when it was drafted as the other kind of release (eg. a preview from feature, now
+			#     drafted as a patch from main), whose title and notes wouldn't fit
+			if release["prerelease"] == prerelease:
+				name = release["name"]
+				body = release["body"] or ""
 			# Delete draft release
 			print(f"Deleting existing draft release {tag}...")
 			delete_url = f"https://api.github.com/repos/{repo}/releases/{release['id']}"
@@ -645,3 +697,25 @@ def update_python_version(path: str, version: str) -> None:
         with open(path, 'w', encoding='utf-8') as f:
             f.write(updated_content)
         print(f'Updated SC4MP_VERSION to "{version}" in "{path}".')
+
+
+def sanitize_relpath(basepath: Path, relpath: str) -> Path:
+
+	fullpath = basepath / relpath
+
+	if str(fullpath.resolve()).startswith(str(basepath.resolve())):
+		return fullpath
+	else:
+		raise ValueError(f"Invalid relative path: \"{relpath}\".")
+
+
+def calculate_latency(function: Callable) -> tuple:
+	"""
+	Calls a function and returns the time in miliseconds it took to execute,
+	as well as the return value of the function.
+	"""
+
+	start = time.time()
+	r = function()
+	end = time.time()
+	return round(1000 * (end - start)), r

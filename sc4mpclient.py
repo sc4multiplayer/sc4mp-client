@@ -5437,7 +5437,7 @@ class GameMonitor(th.Thread):
 		title = "Neighbor Deal"
 		lines = []
 		if added:
-			lines.append(f"Mayor {mayor_name} of {city_name} has agreed to {added_text}.")
+			lines.append(f"Mayor {mayor_name} of {city_name} has offered to {added_text}.")
 		if removed:
 			lines.append(f"Mayor {mayor_name} of {city_name} has called off your deal to {removed_text}.")
 		text = " ".join(lines)
@@ -6464,7 +6464,7 @@ class GameBridge(th.Thread):
 		- `coords`: the neighbour's tile
 		- `added`, `removed`: the types of the new and cancelled deals, from the open city's side
 		- `mayor`, `city`: the neighbour's mayor and city, whom the utilities advisor names
-		- `added_text`, `removed_text`: what the advisor says they agreed to, or called off
+		- `added_text`, `removed_text`: what the advisor says they offered, or called off
 		- `city_coords`, `city_size`, `neighbor_size`: the open city's tile, and both cities' sizes in tiles
 		- `text`: the line for chat
 		- `title`: the title of the notice that shows `text` if the advisor can't say it

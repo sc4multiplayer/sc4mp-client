@@ -4996,6 +4996,9 @@ class GameMonitor(th.Thread):
 			self.pushed_dates.pop(city_path, None)
 
 		# Update the savegames the game monitor knows about, so the downloaded savegame isn't pushed back to the server
+		#  -> its cached hash is dropped first, since the download often has the same size as the savegame it replaced, and
+		#     Windows updates file times only every 15 ms or so, so the cache could still give the replaced savegame's hash
+		self.city_hashcode_cache.pop(destination, None)
 		self.cities[destination] = self.get_city_hashcode(destination)
 
 		# And its date, which tells whether the player saved it next time it changes (see `get_saved_cities`)

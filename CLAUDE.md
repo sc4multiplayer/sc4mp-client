@@ -38,10 +38,11 @@ about this repository; where it's more specific, it wins.
    they run on their own (eg. scheduled tasks).
 7. **Answer reviews** on the same branch: make the changes asked for, and reply to each comment saying what changed, or answering it.
 
-When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it,
-and if so opens the pull request itself. When someone mentions @claude, the bot works on its own `claude/...` branch and can't open pull
-requests: it posts a link instead, and the person who asked opens the PR from it. That's fine; follow the other steps. When a PR Claude
-made is opened, the bot checks it and may push fixes to its branch, so pull before changing the branch again.
+When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it, and
+if so opens the pull request itself (add the `no bot` label to keep it off an issue, eg. an idea that needs discussing first). When someone
+mentions @claude, the bot works on its own `claude/...` branch and can't open pull requests: it posts a link instead, and the person who
+asked opens the PR from it. That's fine; follow the other steps. When a PR Claude made is opened, or its tests fail, the bot checks it and
+may push fixes to its branch, so pull before changing the branch again.
 
 If something isn't clear at any step, don't guess. Ask in a comment on the issue or PR and stop there, without making the change. That
 also goes for agents running unattended (eg. scheduled tasks and the GitHub bot), who can't ask anyone directly.

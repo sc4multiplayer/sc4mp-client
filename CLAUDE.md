@@ -125,14 +125,14 @@ Python (the launcher, server, API and invites):
   or a cloud session), say so in the PR and list what still needs checking by hand. Never claim a test you didn't run.
 - **Label what testing a PR needs from a person.** CI (eg. the Tests workflow, and the DLL's Build) shows as checks on the PR, so it has
   no labels. When you open a PR, add a `needs test: <kind>` label for each test someone still has to do, so anyone can see what's left:
-  - `build`: `docker build` in the Docker repositories, which have no CI.
-  - `by hand`: running it and checking by hand, eg. a server change (a Linux box is fine), the API, the invites, the website in a
-    browser at desktop and phone widths, or a workflow.
-  - `Windows`: anything that touches the launcher's UI (its windows, tabs, buttons, dialogs or the server list). kegsmr tests these.
+  - `docker build`: building the image in the Docker repositories, which have no CI.
+  - `server`: running it and checking by hand on Linux or in a browser, eg. a server change, the API, the invites, the website at
+    desktop and phone widths, or a workflow.
+  - `launcher ui`: anything that touches the launcher's UI (its windows, tabs, buttons, dialogs or the server list). kegsmr tests these.
   - `in game`: anything that affects gameplay, eg. the game monitor, the bridge and the chat, saving and pushing cities, neighbour
     connections and deals, plugins, and any change to the DLL.
   - `Windows 7`: anything that could stop it working on Windows 7, eg. the installer, or new Windows functions in the DLL.
-  A change can need several (eg. a change to the chat panel's window gets `Windows` and `in game`). A change to documentation only
+  A change can need several (eg. a change to the launcher's game monitor window gets `launcher ui` and `in game`). A change to documentation only
   needs none. When a test is done and passes, swap its label for `tested: <kind>`. If one fails, add `tested: failed` and say in a
   comment what failed. Only add a `tested:` label for a test you ran.
 - **Only add an automated test that would catch a real bug.** Check it fails without your change and passes with it, and say so in the

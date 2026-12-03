@@ -131,6 +131,17 @@ class FakeDLL:
 		self.socket.close()
 
 
+def load_config(storage_path):
+	"""Loads the launcher's settings from a new config file in `storage_path`, with the launcher's own files in its `_SC4MP` folder."""
+
+	sc4mpclient.SC4MP_CONFIG_PATH = str(Path(storage_path) / "config.ini")
+	sc4mpclient.SC4MP_RESOURCES_PATH = str(harness.REPOSITORY_PATH / "resources")
+	sc4mpclient.load_config()
+	sc4mpclient.sc4mp_config["STORAGE"]["storage_path"] = Path(storage_path) / "_SC4MP"
+	sc4mpclient.sc4mp_config["GENERAL"]["sync_simcity_4_cfg"] = False	# there's no singleplayer config to sync with
+	sc4mpclient.sc4mp_config.update()
+
+
 class LauncherTestCase(harness.ServerTestCase):
 	"""A test case with a server (`self.server`) and the launcher (`self.launcher`, the `sc4mpclient` module) set up as it is after starting, without its windows. When a test fails, the end of what the launcher printed is added to the failure too."""
 
@@ -151,18 +162,13 @@ class LauncherTestCase(harness.ServerTestCase):
 		cls.addClassCleanup(shutil.rmtree, cls.storage_path, ignore_errors=True)
 
 		# Like the launcher's `prep()`, but with its settings and files in the temporary folder, wherever the tests are run from
-		sc4mpclient.SC4MP_CONFIG_PATH = str(cls.storage_path / "config.ini")
-		sc4mpclient.SC4MP_RESOURCES_PATH = str(harness.REPOSITORY_PATH / "resources")
-		sc4mpclient.load_config()
-		sc4mpclient.sc4mp_config["STORAGE"]["storage_path"] = cls.storage_path / "_SC4MP"
-		sc4mpclient.sc4mp_config["GENERAL"]["sync_simcity_4_cfg"] = False	# there's no singleplayer config to sync with
-		sc4mpclient.sc4mp_config.update()
+		load_config(cls.storage_path)
 		sc4mpclient.create_subdirectories()
 		sc4mpclient.load_database()
 		cls.addClassCleanup(cls.stop_database)
 
 		# The game monitor checks the game's config for the region the player opened
-		(cls.storage_path / "_SC4MP" / "SimCity 4.cfg").write_bytes(b"")
+		(cls.storage_path / "_SC4MP" / sc4mpclient.get_sc4_cfg_name()).write_bytes(b"")
 
 
 	@classmethod

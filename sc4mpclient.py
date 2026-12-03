@@ -18,6 +18,7 @@ import string
 import struct
 import subprocess
 import sys
+import tempfile
 import threading as th
 import time
 import tkinter as tk
@@ -42,6 +43,11 @@ try:
 	sc4mp_has_certifi = True
 except ImportError:
 	sc4mp_has_certifi = False
+
+try:
+	import fcntl	# not on Windows, where it isn't needed (see `recover_sc4_user_path`)
+except ImportError:
+	fcntl = None
 
 from core.config import Config
 from core.database import Database
@@ -136,6 +142,8 @@ SC4MP_CONFIG_DEFAULTS = [
 
 		("game_path", ""),
 		("use_steam_browser_protocol", 0),
+		("macos_start_timeout", 300),	# seconds to wait for the Mac version to start, eg. while Aspyr's launcher window waits for "Play"
+		("macos_close_time", 30),	# seconds the Mac version has to be gone before it's taken to have closed, since Steam may start it again
 
 		("resw", 0),			#1200
 		("resh", 0),			#800
@@ -186,6 +194,10 @@ sc4mp_game_monitor_y = 40
 sc4mp_beta = None
 
 sc4mp_shutting_down = False	# set when the launcher closes, so threads still running don't report errors from its closed windows
+
+sc4mp_user_path_lock = th.RLock()	# so the Mac version's folder isn't linked and put back by two threads at once (see `redirect_sc4_user_path`)
+sc4mp_user_path_session = 0
+sc4mp_launcher_lock = None
 
 
 # Functions
@@ -381,6 +393,7 @@ def prep():
 
 	load_config()
 	check_updates()
+	recover_sc4_user_path()	# before the launcher's folder is used, since it may still be linked in place of the game's
 	create_subdirectories()
 	load_database()
 
@@ -855,6 +868,26 @@ def get_sc4_path() -> Optional[Path]:
 
 			]
 
+	elif is_macos():
+
+		# The Mac version is an app bundle, which is a folder, so the custom path can be the bundle itself or the folder it's in
+		possible_paths: list[Path] = []
+		if sc4mp_config['SC4']['game_path']:
+			possible_paths.append(config_path)
+
+		# Steam's copy is named "Sim City", with a space
+		for app_name in ["Sim City 4 Deluxe Edition.app", "SimCity 4 Deluxe Edition.app"]:
+			if sc4mp_config['SC4']['game_path']:
+				possible_paths.append(config_path / app_name)
+			possible_paths.append(Path("~/Library/Application Support/Steam/steamapps/common/SimCity 4 Deluxe").expanduser() / app_name)
+			possible_paths.append(Path("/Applications") / app_name)
+
+		for possible_path in possible_paths:
+			if possible_path.suffix == ".app" and possible_path.is_dir():
+				return possible_path
+
+		return None
+
 	else:
 
 		# This list could be expanded if Linux/MacOS users want to put what paths they use
@@ -933,6 +966,11 @@ def start_sc4(bridge_port=None):
 	if sc4mp_allow_multiple:
 		arguments.append('-AllowMultipleInstances')  # otherwise the game quits if another copy is running
 	arguments.extend(sc4mp_config["SC4"]["additional_properties"].split())  # assumes that properties do not have spaces
+
+	# The Mac version is an app bundle, started and waited for differently
+	if is_macos():
+		start_sc4_app(path, arguments[1:])
+		return
 
 	# `True` if the game is installed using Steam
 	steam_sc4 = is_steam_sc4(path)
@@ -1018,6 +1056,254 @@ def start_sc4(bridge_port=None):
 	print("SimCity 4 closed.")
 
 
+def start_sc4_app(path: Path, arguments: list[str]) -> None:
+	"""Starts the Mac version of SimCity 4 and returns once it has closed. It plays out of the launcher's folder through a link in place of the player's folder (see `redirect_sc4_user_path`).
+
+	 -> it ignores `-UserDir`, hence the link
+	 -> it's started with `open`, since the Steam browser protocol cuts launch options at the first "/", and a Steam copy started that way needs its app ID
+	 -> Aspyr's launcher window waits for the player to click "Play", then becomes the game in the same process
+	 -> if the game is never seen running, the link stays until the launcher next starts with the game closed, since it may be running unrecognised
+	"""
+
+	global sc4mp_allow_game_monitor_exit_if_error
+
+	user_path = get_sc4_user_path()
+
+	try:
+		session = redirect_sc4_user_path(user_path)
+	except Exception as e:
+		show_error(f"Unable to prepare the SimCity 4 folder.\n\n{e}")
+		return
+
+	command = ["open"]
+	if is_steam_sc4(path):
+		command += ["--env", "SteamAppId=24780", "--env", "SteamGameId=24780"]
+	command += [str(path.absolute()), "--args"] + arguments
+	print(f"- launching with open ('{' '.join(command)}').")
+
+	try:
+		subprocess.run(command, check=True)
+	except Exception as e:
+		show_error(f"Unable to launch SimCity 4.\n\n{e}")
+		restore_sc4_user_path_when_closed(user_path, session)
+		return
+
+	# Wait for the game to start, then to close (`None`, when it can't be told, counts as running)
+	sc4mp_allow_game_monitor_exit_if_error = True
+	seen = False
+	missing_time = 0
+	while True:
+		if sc4mp_game_exit_ovveride:
+			print("Exiting without checking whether SC4 is still running...")
+			th.Thread(target=restore_sc4_user_path_when_closed, args=(user_path, session), daemon=True).start()
+			return
+		try:
+			running = process_exists("simcity 4.exe")
+		except Exception:
+			show_error("An error occurred while checking if SC4 had exited yet.", no_ui=True)
+			running = None
+		if running is False:
+			missing_time += 1
+		else:
+			missing_time = 0
+		if running:
+			seen = True
+		if seen and missing_time >= sc4mp_config["SC4"]["macos_close_time"]:
+			break
+		if not seen and missing_time >= sc4mp_config["SC4"]["macos_start_timeout"]:
+			show_error("SimCity 4 wasn't detected, so your SimCity 4 folder will be put back the next time the launcher starts while the game is closed.")
+			return
+		time.sleep(1)
+
+	print("SimCity 4 closed.")
+	restore_sc4_user_path_when_closed(user_path, session)
+
+
+def get_sc4_user_path() -> Path:
+	"""Returns the folder SimCity 4 keeps the player's plugins, regions and settings in, which the Mac version uses whatever `-UserDir` says."""
+
+	return Path("~/Documents/SimCity 4").expanduser()
+
+
+def get_sc4_user_backup_path(user_path: Path) -> Path:
+
+	return user_path.with_name(f"{user_path.name} (SC4MP backup)")
+
+
+def get_singleplayer_path() -> Path:
+	"""Returns the folder with the player's own SimCity 4 files, which is the backup while the Mac version plays out of the launcher's folder."""
+
+	user_path = get_sc4_user_path()
+
+	if is_macos() and is_sc4mp_link(user_path):
+		return get_sc4_user_backup_path(user_path)
+
+	return user_path
+
+
+def is_sc4mp_link(path: Path) -> bool:
+	"""Whether `path` is a link made by `redirect_sc4_user_path`, also one to a launcher folder that has since changed (eg. a new storage path)
+	 -> one with the backup of the player's folder next to it
+	 -> or, for a player who had no folder, one to a launcher folder, which always has a `_Database` folder
+	"""
+
+	if not path.is_symlink():
+		return False
+
+	if os.path.lexists(get_sc4_user_backup_path(path)):
+		return True
+
+	return os.readlink(path) == str(SC4MP_LAUNCHPATH) or (path / "_Database").is_dir()
+
+
+def redirect_sc4_user_path(user_path: Path) -> int:
+	"""Puts a link to the launcher's folder at `user_path`, with the player's folder renamed aside until `restore_sc4_user_path` puts it back. Returns a number for this session (see `restore_sc4_user_path_when_closed`).
+
+	Never deletes or replaces a folder: if the player's folder and an earlier backup both exist, it stops with an error instead of guessing which to keep.
+	"""
+
+	global sc4mp_user_path_session
+
+	with sc4mp_user_path_lock:
+
+		backup_path = get_sc4_user_backup_path(user_path)
+
+		# The launcher's folder would be moved into the backup with the player's, and the link would point into itself
+		player_path = Path(os.path.realpath(user_path.parent)) / user_path.name	# `user_path` may be a link already
+		launcher_path = Path(os.path.realpath(SC4MP_LAUNCHPATH))
+		if player_path == launcher_path or player_path in launcher_path.parents or launcher_path in player_path.parents:
+			raise ClientException(f"The launcher's folder (\"{SC4MP_LAUNCHPATH}\") can't be inside the SimCity 4 folder (\"{user_path}\"), or the other way around.")
+
+		# Left from a session that didn't end cleanly, maybe to an older launcher folder
+		if is_sc4mp_link(user_path):
+			user_path.unlink()
+
+		renamed = False
+		if os.path.lexists(user_path):
+			if os.path.lexists(backup_path):
+				raise ClientException(f"\"{user_path}\" and \"{backup_path}\" both exist.")
+			print(f"\"{user_path}\" -> \"{backup_path}\"")
+			user_path.rename(backup_path)
+			renamed = True
+
+		print(f"\"{user_path}\" -> \"{SC4MP_LAUNCHPATH}\" (link)")
+		try:
+			user_path.parent.mkdir(parents=True, exist_ok=True)
+			user_path.symlink_to(SC4MP_LAUNCHPATH, target_is_directory=True)
+		except Exception:
+			if renamed:
+				backup_path.rename(user_path)
+			raise
+
+		sc4mp_user_path_session += 1
+		return sc4mp_user_path_session
+
+
+def restore_sc4_user_path(user_path: Path) -> bool:
+	"""Puts the player's SimCity 4 folder back after `redirect_sc4_user_path`. Returns `False`, leaving it for later, while the launcher's folder is in use (see `is_sc4mp_folder_in_use`)."""
+
+	with sc4mp_user_path_lock:
+
+		backup_path = get_sc4_user_backup_path(user_path)
+		linked = is_sc4mp_link(user_path)
+
+		if not linked and not os.path.lexists(backup_path):
+			return True
+
+		if is_sc4mp_folder_in_use():
+			print(f"[WARNING] \"{SC4MP_LAUNCHPATH}\" is in use, so \"{user_path}\" is left as it is for now.")
+			return False
+
+		if linked:
+			print(f"Removing the link \"{user_path}\"...")
+			user_path.unlink()
+
+		if not os.path.lexists(backup_path):
+			return True
+
+		# Both are kept if the game made a new folder meanwhile (`redirect_sc4_user_path` then stops with an error, so the player can choose)
+		if os.path.lexists(user_path):
+			print(f"[WARNING] Unable to put back \"{backup_path}\", since \"{user_path}\" exists.")
+			return True
+
+		print(f"\"{backup_path}\" -> \"{user_path}\"")
+		backup_path.rename(user_path)
+		return True
+
+
+def is_sc4mp_folder_in_use() -> bool:
+	"""Whether the game, or any other program, uses the launcher's folder, so the player's folder mustn't be put back yet.
+
+	Programs with files open in it count too (found with `lsof`), so a game that isn't recognised by its app still does.
+	If `lsof` fails, a game that can't be told to be closed counts as running.
+	"""
+
+	try:
+		running = process_exists("simcity 4.exe")
+	except Exception as e:
+		show_error(f"Unable to check whether SimCity 4 is running.\n\n{e}", no_ui=True)
+		running = None
+
+	if running:
+		return True
+
+	try:
+		output = subprocess.run(["lsof", "-t", "+D", str(SC4MP_LAUNCHPATH)], capture_output=True, text=True, timeout=60).stdout
+	except Exception as e:
+		print(f"[WARNING] Unable to check which programs use \"{SC4MP_LAUNCHPATH}\" ({e}).")
+		return running is None
+
+	for pid in output.split():
+		if int(pid) != os.getpid():
+			return True
+
+	return False
+
+
+def restore_sc4_user_path_when_closed(user_path: Path, session: int) -> None:
+	"""Puts the player's SimCity 4 folder back once nothing uses the launcher's folder, unless a newer session has linked it meanwhile (eg. the player left the server while the game ran, then joined again)."""
+
+	try:
+		deadline = time.time() + sc4mp_config["SC4"]["macos_start_timeout"]
+		while time.time() < deadline:
+			with sc4mp_user_path_lock:
+				if session != sc4mp_user_path_session:
+					return
+				if restore_sc4_user_path(user_path):
+					return
+			time.sleep(1)
+		show_error("SimCity 4 is still using the launcher's folder, so your SimCity 4 folder will be put back the next time the launcher starts while the game is closed.")
+	except Exception as e:
+		show_error(f"Unable to put your SimCity 4 folder back. It's in \"{get_sc4_user_backup_path(user_path)}\".\n\n{e}")
+
+
+def recover_sc4_user_path() -> None:
+	"""Puts the player's SimCity 4 folder back on Mac if the launcher closed while it was linked (eg. it crashed)."""
+
+	global sc4mp_launcher_lock
+
+	if not is_macos():
+		return
+
+	# There's no single-instance check on Mac (see `main`), and a second launcher would take away the link of one whose game is starting
+	if sc4mp_launcher_lock is None:
+		lock = open(Path(tempfile.gettempdir()) / "sc4mp-launcher.lock", "w")
+		try:
+			fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+		except OSError:
+			lock.close()
+			print("[WARNING] Another SC4MP Launcher is running, so the SimCity 4 folder is left as it is.")
+			return
+		sc4mp_launcher_lock = lock	# held until the launcher closes
+
+	user_path = get_sc4_user_path()
+
+	try:
+		restore_sc4_user_path(user_path)
+	except Exception as e:
+		show_error(f"Unable to put your SimCity 4 folder back. It's in \"{get_sc4_user_backup_path(user_path)}\".\n\n{e}")
+
+
 def uses_steam_browser_protocol() -> bool:
 	"""Whether `start_sc4` will start the game through Steam's browser protocol."""
 
@@ -1033,7 +1319,7 @@ def uses_steam_browser_protocol() -> bool:
 def uses_legacy_game_monitor() -> bool:
 	"""Whether the legacy game monitor is used instead of the SC4MP DLL: when the player chose it, or when the game is started through Steam, which can't pass the DLL the launcher's port."""
 
-	return sc4mp_config["GENERAL"]["legacy_game_monitor"] or uses_steam_browser_protocol()
+	return sc4mp_config["GENERAL"]["legacy_game_monitor"] or uses_steam_browser_protocol() or is_macos()	# the SC4MP DLL is a Windows DLL, which the Mac version can't load
 
 
 def is_steam_sc4(path: Path):
@@ -1050,15 +1336,47 @@ def is_steam_sc4(path: Path):
 	return "steamapps" in [directory.name.lower() for directory in path.parents]
 
 
-def process_exists(process_name): #TODO add MacOS compatability / deprecate in favor of `process_count`?
+def process_exists(process_name): #TODO deprecate in favor of `process_count`?
 
 	if is_windows():
 		call = 'TASKLIST', '/FI', 'imagename eq %s' % process_name
 		output = subprocess.check_output(call, shell=True).decode()
 		last_line = output.strip().split('\r\n')[-1]
 		return last_line.lower().startswith(process_name.lower())
+	elif is_macos() and process_name.lower() == "simcity 4.exe":
+		path = get_sc4_path()
+		if path is None:
+			return None	# can't tell, which mustn't be taken as the game having closed (see `start_sc4_app`)
+		return len(get_app_pids(path)) > 0
 	else:
 		return None
+
+
+def is_macos() -> bool:
+
+	return platform.system() == "Darwin"
+
+
+def get_app_pids(app_path: Path) -> list[int]:
+	"""Returns the PIDs of the processes running any program in the Mac app bundle at `app_path`.
+	 -> the game first runs as Aspyr's launcher window, then as another program in the same process
+	 -> paths are compared ignoring case, like the Mac's disks do, since `ps` may show them in another case than the launcher has
+	"""
+
+	bundle_paths = []
+	for path in (app_path.absolute(), app_path.resolve()):
+		bundle_paths.append(str(path).lower() + "/")
+
+	output = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=True).stdout
+
+	pids = []
+	for line in output.splitlines():
+		pid, _, program_path = line.strip().partition(" ")
+		if not program_path.strip().lower().startswith(tuple(bundle_paths)):
+			continue
+		pids.append(int(pid))
+
+	return pids
 
 
 def get_sc4mp_path(filename: str) -> Path:
@@ -1275,9 +1593,18 @@ def set_server_data(entry, server):
 	entry["last_contact"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def get_sc4_cfg_name() -> str:
+	"""Returns the name of the file the game keeps its settings in (`SimCity 4.cfg`), which the Mac version names after its app instead."""
+
+	if is_macos():
+		return "Sim City 4 Deluxe Edition.cfg"
+
+	return "SimCity 4.cfg"
+
+
 def get_sc4_cfg_path() -> Path: #TODO can this find the cfg for the origin version?
 	"""Returns the path to the `SimCity 4.cfg` file"""
-	return Path(SC4MP_LAUNCHPATH) / "SimCity 4.cfg"
+	return Path(SC4MP_LAUNCHPATH) / get_sc4_cfg_name()
 
 
 def get_sc4_cfg() -> dict:
@@ -1672,8 +1999,8 @@ def sync_simcity_4_cfg(to_mp=False):
 	try:
 
 		# Get paths to singleplayer and multiplayer `SimCity 4.cfg` files
-		sp_config_path = Path("~/Documents/SimCity 4/SimCity 4.cfg").expanduser()
-		mp_config_path = SC4MP_LAUNCHPATH / "SimCity 4.cfg"
+		sp_config_path = get_singleplayer_path() / get_sc4_cfg_name()
+		mp_config_path = SC4MP_LAUNCHPATH / get_sc4_cfg_name()
 
 		# Pick the source and destination based on whether the transfer is to or from multiplayer
 		source = sp_config_path if to_mp else mp_config_path
@@ -3000,6 +3327,10 @@ class ServerLoader(th.Thread):
 				self.report("", 'Authenticating...')
 				self.authenticate()
 
+				# On Mac, files the game has open can be deleted, so the purges below don't fail while it runs
+				if is_macos() and process_exists("simcity 4.exe"):
+					raise ClientException("SimCity 4 is already running!")
+
 				self.report("", "Synchronizing plugins...")
 				self.load("plugins")
 
@@ -3291,6 +3622,13 @@ class ServerLoader(th.Thread):
 
 					# Make the destination directory if necessary, then try to make a symbolic link (fast), and if the required priveleges are not held, copy the file (slower)
 					dest.parent.mkdir(parents=True, exist_ok=True)
+
+					# On Mac, a link into the player's folder would point nowhere once that folder is renamed aside for the game (see `redirect_sc4_user_path`)
+					if is_macos():
+						print(f'- copying "{src}"')
+						shutil.copy(src, dest)
+						continue
+
 					try:
 						os.symlink(src, dest)
 						print(f'- linked "{src}"')
@@ -3541,15 +3879,17 @@ class ServerLoader(th.Thread):
 	def prep_plugins(self):
 
 		# Get checksums of plugins installed to the top-level of the program files plugins folder (to avoid dobule-loading DLLs)
+		#  -> not on Mac, where the game isn't in a folder with a "Plugins" folder, and can't load DLLs anyway
 		toplevel_plugins_checksums = []
-		try:
-			installation_plugins_path = get_sc4_path().parent.parent / "Plugins"
-			for file_name in os.listdir(installation_plugins_path):
-				file_path = installation_plugins_path / file_name
-				if file_path.is_file():
-					toplevel_plugins_checksums.append(md5(file_path))
-		except Exception as e:
-			show_error(e, no_ui=True)
+		if not is_macos():
+			try:
+				installation_plugins_path = get_sc4_path().parent.parent / "Plugins"
+				for file_name in os.listdir(installation_plugins_path):
+					file_path = installation_plugins_path / file_name
+					if file_path.is_file():
+						toplevel_plugins_checksums.append(md5(file_path))
+			except Exception as e:
+				show_error(e, no_ui=True)
 
 		# Set source and destination for default plugins
 		default_plugins_source = Path("resources")
@@ -3586,6 +3926,9 @@ class ServerLoader(th.Thread):
 			# The SC4MP DLL isn't used with the legacy game monitor
 			if default_plugin_file_name in ("sc4mp.dll", "sc4mp-dll-ui.dat", "sc4mp-third-party-notices.txt") and uses_legacy_game_monitor():
 				continue
+			# DLL plugins are Windows DLLs, which the Mac version can't load
+			if default_plugin_file_name.endswith(".dll") and is_macos():
+				continue
 			try:
 				default_plugin_file_path = default_plugins_source / default_plugin_file_name
 				default_plugin_checksum = md5(default_plugin_file_path)
@@ -3595,8 +3938,10 @@ class ServerLoader(th.Thread):
 			except Exception as e:
 				show_error(f"Failed to load default plugin \"{default_plugin_file_name}\".\n\n{e}", no_ui=True)
 
-		# Copy DLLs from subfolders (DLL plugins do not load in subfolders)
+		# Copy DLLs from subfolders (DLL plugins do not load in subfolders, nor at all on Mac)
 		for path, basename in self.dll_plugin_paths:
+			if is_macos():
+				continue
 			checksum = md5(path)
 			if not checksum in toplevel_plugins_checksums:
 				shutil.copy(path, default_plugins_destination / f"{basename}-{checksum}.dll")
@@ -3681,7 +4026,7 @@ class ServerLoader(th.Thread):
 			server_config_path = SC4MP_LAUNCHPATH / "_Configs" / f"{self.server.server_id}.cfg"
 
 			# Get the path to the multiplayer config
-			mp_config_path = SC4MP_LAUNCHPATH / "SimCity 4.cfg"
+			mp_config_path = SC4MP_LAUNCHPATH / get_sc4_cfg_name()
 
 			# If the server's config exists
 			if server_config_path.exists():
@@ -5018,7 +5363,7 @@ class GameMonitor(th.Thread):
 			return
 
 		try:
-			source = SC4MP_LAUNCHPATH / "SimCity 4.cfg"
+			source = SC4MP_LAUNCHPATH / get_sc4_cfg_name()
 			destination = SC4MP_LAUNCHPATH / "_Configs" / f"{self.server.server_id}.cfg"
 			if destination.exists():
 				destination.unlink()
@@ -5028,8 +5373,8 @@ class GameMonitor(th.Thread):
 
 		# Restore the singleplayer config backup
 		try:
-			sp_config_path = Path("~/Documents/SimCity 4/SimCity 4.cfg").expanduser()
-			sp_config_backup_path = Path("~/Documents/SimCity 4/SimCity 4.cfg.bak").expanduser()
+			sp_config_path = get_singleplayer_path() / get_sc4_cfg_name()
+			sp_config_backup_path = get_singleplayer_path() / f"{get_sc4_cfg_name()}.bak"
 			if sp_config_backup_path.exists():
 				if sp_config_path.exists():
 					os.unlink(sp_config_path)
@@ -8623,7 +8968,7 @@ class RegionsExportUI(tk.Toplevel):
 		self.destination_frame.grid(row=4, column=0, columnspan=3, padx=10, pady=10, sticky="we")
 
 		# Folder entry (the full path of the folder the region is exported to, which can't be edited, like the invite link). SimCity 4's own regions folder by default, so the region shows up in single-player
-		self.destination = Path("~/Documents/SimCity 4/Regions").expanduser()
+		self.destination = get_singleplayer_path() / "Regions"
 		self.folder_text = ""
 		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
 		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
@@ -9063,7 +9408,8 @@ class ServerBackgroundUI(tk.Toplevel):
 
 		# Geometry
 		self.state('zoomed')
-		self.wm_attributes("-toolwindow", True)
+		if not is_macos():
+			self.wm_attributes("-toolwindow", True)	# Tk on Mac has no tool windows, and raises an error for the attribute
 		self.attributes("-fullscreen", sc4mp_config["SC4"]["fullscreen"])
 
 		# Load the image

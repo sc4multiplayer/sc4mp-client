@@ -132,9 +132,9 @@ Python (the launcher, server, API and invites):
   - `in game`: anything that affects gameplay, eg. the game monitor, the bridge and the chat, saving and pushing cities, neighbour
     connections and deals, plugins, and any change to the DLL.
   - `Windows 7`: anything that could stop it working on Windows 7, eg. the installer, or new Windows functions in the DLL.
-  A change can need several (eg. a change to the launcher's game monitor window gets `launcher ui` and `in game`). A change to documentation only
-  needs none. When a test is done and passes, swap its label for `tested: <kind>`. If one fails, add `tested: failed` and say in a
-  comment what failed. Only add a `tested:` label for a test you ran.
+  A change can need several (eg. a change to the launcher's game monitor window gets `launcher ui` and `in game`). A change to
+  documentation only needs none. When a test is done and passes, swap its label for `tested: <kind>`. If one fails, add
+  `tested: failed` and say in a comment what failed. Only add a `tested:` label for a test you ran.
 - **Only add an automated test that would catch a real bug.** Check it fails without your change and passes with it, and say so in the
   PR. Test behaviour that matters to players and hosts (savegames, syncing, the protocol, safety checks) through the real code, eg. a real
   server and real files, rather than mocking the thing being tested.

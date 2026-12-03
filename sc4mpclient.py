@@ -52,7 +52,7 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.4"
+SC4MP_VERSION = "0.9.5"
 
 SC4MP_SERVERS = get_server_list()
 

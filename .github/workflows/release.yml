@@ -1,0 +1,225 @@
+name: Release
+
+# Each push to main or feature either opens a version pull request or drafts the release:
+#  -> if the version in the code has already been released, versioning.py moves it to the next patch version,
+#     and that change goes into a "Version x.y.z" pull request (updated by later pushes while it's open)
+#  -> if it hasn't been released yet, the builds and the installer are made like setup.bat does on Windows,
+#     and publish.py puts them in a draft release (a draft pre-release from feature)
+#  -> the minor version is set by hand on feature, so feature is left alone until its minor version is newer than main's
+#  -> if there's a newer server list or SC4MP DLL than the ones in the repository, they go into a pull request first,
+#     and the release is only drafted once that's merged, so what's released always matches the source
+# Nothing is merged or published here: the version pull requests are merged and the drafts published by hand
+on:
+  push:
+    branches: [main, feature]
+
+# Pushes to the same branch are handled one after the other
+#  -> publish.py deletes the draft before making it again, so two runs at once could leave two drafts, or none
+#  -> a run isn't cancelled halfway, which could delete the draft and the notes in it without making it again
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# To push the version branch, open pull requests and make the draft releases
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  SCRIPT: sc4mpclient.py
+  TITLE: SC4MP Client
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    outputs:
+      build: ${{ steps.version.outputs.build == 'true' && steps.bundled.outputs.outdated != 'true' }}
+
+    # Who the version and update commits are made by
+    env:
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+    steps:
+      # All branches with their history, to compare main and feature
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # The next minor version is the one after main's, since feature is merged into main once it's ready.
+      # Only feature's own changes count, since it was split from main (the three dots):
+      #  -> merging main into feature adds commits that change nothing
+      #  -> while feature is behind main, the two differ, but there's nothing in feature to merge
+      # A problem here doesn't stop the release, but still shows as a failed step
+      - name: Open the pull request from feature to main
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git rev-parse --verify --quiet origin/feature > /dev/null || git diff --quiet origin/main...origin/feature; then
+            echo "feature has no changes that main doesn't have."
+            exit 0
+          fi
+          if [ "$(gh pr list --base main --head feature --state open --json number --jq length)" != "0" ]; then
+            echo "The pull request from feature to main is already open."
+            exit 0
+          fi
+          VERSION=$(git show "origin/main:$SCRIPT" | sed -n 's/^SC4MP_VERSION = "\(.*\)"$/\1/p')
+          MAJOR=$(echo "$VERSION" | cut -d . -f 1)
+          MINOR=$(echo "$VERSION" | cut -d . -f 2)
+          gh pr create --base main --head feature --assignee kegsmr --title "$TITLE v$MAJOR.$((MINOR + 1))" \
+            --body "Merges feature into main for the next minor version. Opened by the release workflow, since feature has changes that main doesn't have."
+
+      # Fixes merged into main reach feature through a pull request straight from main, with no branch in between.
+      # If it has conflicts, the nightly Code Drift task opens a branch with them fixed instead, since they can't be fixed on main
+      - name: Open the pull request from main to feature
+        if: github.ref_name == 'main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git rev-parse --verify --quiet origin/feature > /dev/null || [ "$(git rev-list --count origin/feature..origin/main)" = "0" ]; then
+            echo "feature already has everything that's on main."
+            exit 0
+          fi
+          if [ "$(gh pr list --base feature --head main --state open --json number --jq length)" != "0" ]; then
+            echo "The pull request from main to feature is already open."
+            exit 0
+          fi
+          gh pr create --base feature --head main --assignee kegsmr --title "Merge main into feature" \
+            --body "Brings what's been merged into main into feature. Merge it with \"Create a merge commit\", so feature keeps main's commits and the next one only has what's new."
+
+      # The version check imports the launcher, which needs the Tk library
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: Install requests and Tk
+        run: |
+          python -m pip install requests
+          python -c "import tkinter" || (sudo apt-get update && sudo apt-get install -y libtk8.6 && python -c "import tkinter")
+
+      # versioning.py changes the version only if it has already been released, so no change means the release can be built
+      - name: Check the version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_NAME" = feature ]; then
+            MAIN=$(git show "origin/main:$SCRIPT" | sed -n 's/^SC4MP_VERSION = "\(.*\)"$/\1/p' | cut -d . -f 1,2)
+            FEATURE=$(sed -n 's/^SC4MP_VERSION = "\(.*\)"$/\1/p' "$SCRIPT" | cut -d . -f 1,2)
+            NEWER=$(printf '%s\n%s\n' "$MAIN" "$FEATURE" | sort -V | tail -n 1)
+            if [ "$FEATURE" = "$MAIN" ] || [ "$NEWER" != "$FEATURE" ]; then
+              echo "The minor version on feature ($FEATURE) isn't newer than main's ($MAIN) yet, so there's nothing to release."
+              exit 0
+            fi
+          fi
+          echo "active=true" >> "$GITHUB_OUTPUT"
+          python versioning.py
+          if git diff --quiet; then
+            echo "The version in the code hasn't been released yet, so the release will be drafted."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "next=$(sed -n 's/^SC4MP_VERSION = "\(.*\)"$/\1/p' "$SCRIPT")" >> "$GITHUB_OUTPUT"
+          fi
+
+      # One branch per target branch, pushed again after each push to it, so there's only ever one version pull request for each
+      - name: Open the version pull request
+        if: steps.version.outputs.next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.next }}
+        run: |
+          git switch -c "version-$GITHUB_REF_NAME"
+          git commit -a -m "Version $VERSION"
+          git push --force origin "version-$GITHUB_REF_NAME"
+          if [ "$(gh pr list --base "$GITHUB_REF_NAME" --head "version-$GITHUB_REF_NAME" --state open --json number --jq length)" = "0" ]; then
+            gh pr create --base "$GITHUB_REF_NAME" --head "version-$GITHUB_REF_NAME" --assignee kegsmr --title "$TITLE v$VERSION" \
+              --body "The version in the code has already been released. Once this is merged, the release workflow drafts the next release."
+          else
+            gh pr edit "version-$GITHUB_REF_NAME" --title "$TITLE v$VERSION"
+          fi
+
+      # The same updates setup.py makes before building, so a release never has files that aren't in the source.
+      # It starts from the branch again, since the step above may have switched to the version branch.
+      # If the server list or GitHub can't be reached, the release is still drafted, with the files that are in the repository
+      - name: Update the server list and the SC4MP DLL
+        id: bundled
+        if: steps.version.outputs.active
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE: Update bundled files
+        run: |
+          git switch "$GITHUB_REF_NAME"
+          python -c "import core.util as utils; utils.update_server_list(); utils.update_dll()"
+          if git diff --quiet; then
+            echo "The server list and the SC4MP DLL are up to date."
+            exit 0
+          fi
+          echo "outdated=true" >> "$GITHUB_OUTPUT"
+          git switch -c "bundled-$GITHUB_REF_NAME"
+          git commit -a -m "$UPDATE"
+          git push --force origin "bundled-$GITHUB_REF_NAME"
+          if [ "$(gh pr list --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --state open --json number --jq length)" = "0" ]; then
+            gh pr create --base "$GITHUB_REF_NAME" --head "bundled-$GITHUB_REF_NAME" --assignee kegsmr --title "$UPDATE" \
+              --body "There's a newer server list or SC4MP DLL than the ones in the repository. Once this is merged, the release workflow drafts the release with them."
+          else
+            gh pr edit "bundled-$GITHUB_REF_NAME" --title "$UPDATE"
+          fi
+
+  build:
+    name: Build
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    # Git Bash, which stops at the first command that fails
+    defaults:
+      run:
+        shell: bash
+
+    # The token is only given to the step that drafts the release, not to the build tools downloaded from PyPI
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # setup.py builds for the Python it runs with, so it runs once with the 32-bit Python and once with the 64-bit one.
+      # It needs the modules in requirements.txt (the builds include them) and pyinstaller-versionfile (for the exe's version)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+          architecture: x86
+      - name: Build the 32-bit version
+        run: |
+          python -m pip install -r requirements.txt pyinstaller-versionfile
+          python setup.py
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+          architecture: x64
+      - name: Build the 64-bit version
+        run: |
+          python -m pip install -r requirements.txt pyinstaller-versionfile
+          python setup.py
+
+      # The same Inno Setup version the releases were built with by hand, rather than the newer one on GitHub's Windows image
+      #  -> since 6.7, installers refuse to go through folder junctions made without admin rights (error 448),
+      #     which is how some players have moved their Documents folder
+      #  -> the installer is checked afterwards to make sure it really was built with this version
+      #     (Inno Setup 6.1 and 6.2 mark the installers they make "Inno Setup Setup Data (6.1.0)")
+      - name: Build the installer
+        run: |
+          choco install innosetup --version 6.2.2 --allow-downgrade --force -y --no-progress
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" setup.iss
+          grep -q -a "Inno Setup Setup Data (6.1.0)" setupbuilds/*.exe
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python publish.py "$GH_TOKEN"

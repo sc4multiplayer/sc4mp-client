@@ -13,6 +13,7 @@ import random
 import re
 import shutil
 import socket
+import ssl
 import string
 import struct
 import subprocess
@@ -36,6 +37,12 @@ try:
 except ImportError:
 	sc4mp_has_pil = False
 
+try:
+	import certifi
+	sc4mp_has_certifi = True
+except ImportError:
+	sc4mp_has_certifi = False
+
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame, SC4Config
@@ -45,7 +52,7 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.2"
+SC4MP_VERSION = "0.9.3"
 
 SC4MP_SERVERS = get_server_list()
 
@@ -519,13 +526,13 @@ def check_updates():
 
 									# Download file (with a timeout so a stalled
 									# connection can't block cancelling forever)
-									download_size = int(urllib.request.urlopen(download_url, timeout=10).headers["Content-Length"])
+									download_size = int(open_url(download_url).headers["Content-Length"])
 									if ui is not None:
 										ui.label["text"] = "Downloading update... (0%)"
 										ui.progress_bar["mode"] = "determinate"
 										ui.progress_bar["maximum"] = download_size
 										ui.progress_bar["value"] = 0
-									with urllib.request.urlopen(download_url, timeout=10) as rfile:
+									with open_url(download_url) as rfile:
 										with open(destination, "wb") as wfile:
 											download_size_downloaded = 0
 											while download_size_downloaded < download_size:
@@ -650,10 +657,19 @@ def get_release_info(version="latest", timeout=10) -> dict:
 		github_api_call = f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/tags/v{version}"
 
 	try:
-		with urllib.request.urlopen(url=github_api_call, timeout=timeout) as url:
+		with open_url(github_api_call, timeout=timeout) as url:
 			return json.load(url)
 	except urllib.error.URLError as e:
-		raise ClientException("GitHub API call timed out.") from e
+		raise ClientException(f"Unable to reach GitHub ({e.reason}).") from e
+
+
+def open_url(url, timeout=10):
+	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
+
+	context = ssl.create_default_context()
+	if sc4mp_has_certifi:
+		context.load_verify_locations(cafile=certifi.where())
+	return urllib.request.urlopen(url, timeout=timeout, context=context)
 
 
 def update_config_constants(config):
@@ -664,7 +680,7 @@ def update_config_constants(config):
 	global SC4MP_LAUNCHRESH
 	global SC4MP_CUSTOMPATH
 
-	SC4MP_LAUNCHPATH = config['STORAGE']['storage_path']
+	SC4MP_LAUNCHPATH = Path(os.path.abspath(config['STORAGE']['storage_path']))
 	SC4MP_LAUNCHRESW = config['SC4']['resw']
 	SC4MP_LAUNCHRESH = config['SC4']['resh']
 	SC4MP_CUSTOMPATH = config['SC4']['game_path']
@@ -2043,6 +2059,8 @@ class Server:
 								raise ClientException("Connection cancelled.")
 						else:
 							raise ClientException("Invalid token.") #"Authentication error."
+					else:
+						self.user_id = user_id	# as if the warning was accepted
 		else:
 			self.user_id = user_id
 
@@ -4547,10 +4565,11 @@ class GameMonitor(th.Thread):
 				lines.append(motd)
 				if self.overlay_ui is not None:
 					self.overlay_ui.show_message(motd)
-				self.bridge.notify(motd)
 			if isinstance(self.ui, GameMonitorUI):
 				for line in lines:
 					self.ui.add_chat_info(line)
+			for line in lines:
+				self.bridge.notify(line)	# the game's chat panel too, so it also says where the chat history ends
 			self.chat_motd_last = bool(motd)
 			return
 
@@ -4624,7 +4643,7 @@ class GameMonitor(th.Thread):
 
 		# Not the recent messages sent when joining, which would fill the log
 		if not event.get('history'):
-			print(f"[CHAT] {name}: {message}")
+			print(f"<{name}> {message}")
 
 		if isinstance(self.ui, GameMonitorUI):
 			self.ui.add_chat_message(name, message, timestamp, user_id, text(event.get('city')) or None, own=self.is_own(user_id))
@@ -4634,7 +4653,7 @@ class GameMonitor(th.Thread):
 			self.overlay_ui.show_message(f"{name}: {message}")
 		# The name's color is picked from the name as the Chat tab gets it (with characters Tk can't show replaced), so it's the same in both
 		color = GameMonitorUI.CHAT_NAME_COLORS[chat_name_color(tk_safe(name), user_id)]
-		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id))
+		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id), time=timestamp)
 
 
 	def send_chat(self, message: str) -> None:
@@ -6131,8 +6150,6 @@ class GameBridge(th.Thread):
 		if not message:
 			return
 
-		print("- sending a chat message from the game")
-
 		def send():
 			try:
 				self.game_monitor.send_chat(message)
@@ -6384,8 +6401,8 @@ class GameBridge(th.Thread):
 		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'city_size': city_size, 'neighbor_size': neighbor_size, 'loaded': loaded})
 
 
-	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False) -> None:
-		"""Sends a chat message or save result to the game, and keeps it to send again when the game connects. A save result can have a `color` (see `RESULT_COLORS`), which the game shows it in. `history` marks old lines (eg. chat from before the player joined), which the game doesn't count as new. Chat comes with the player's `name`, which starts `text`, and its `color` in the Chat tab (eg. "#2e7d32"), so the game shows the name in the same color. `own` marks the player's own messages (sent as `self`), whose name the game follows with "(You)"."""
+	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False, time: Optional[float] = None) -> None:
+		"""Sends a chat message or save result to the game, and keeps it to send again when the game connects. A save result can have a `color` (see `RESULT_COLORS`), which the game shows it in. `history` marks old lines (eg. chat from before the player joined), which the game doesn't count as new. Chat comes with the player's `name`, which starts `text`, and its `color` in the Chat tab (eg. "#2e7d32"), so the game shows the name in the same color. `own` marks the player's own messages (sent as `self`), whose name the game follows with "(You)". `time` is when a chat message was sent (seconds since the epoch), so the game shows which day it's from."""
 
 		message = {'type': 'notify', 'text': text}
 		if name is not None:
@@ -6394,6 +6411,8 @@ class GameBridge(th.Thread):
 			message['color'] = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
 		if own:
 			message['self'] = True
+		if time is not None:
+			message['time'] = int(time)
 
 		with self._send_lock:
 			self.recent.append(message)
@@ -10999,6 +11018,10 @@ class UpdaterUI(tk.Toplevel):
 
 class ReleaseNotesUI(tk.Toplevel):
 
+
+	MAX_BODY_HEIGHT = 400	# pixels, so the window and its Ok button fit on small screens
+
+
 	def __init__(self, version: str, title: str, body: str):
 
 
@@ -11041,9 +11064,13 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.subtitle = ttk.Label(self, text="Release notes")
 			self.subtitle.grid(row=19, column=0, columnspan=99, sticky="w", padx=10, pady=5)
 
-			# Body
-			self.body = tk.Frame(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
-			self.body.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen. The border goes around the canvas and its scrollbar
+			self.border = tk.Frame(self, background="white", highlightbackground="gray", highlightthickness=1)
+			self.border.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			self.canvas = tk.Canvas(self.border, width=400, height=100, background="white", highlightthickness=0)
+			self.canvas.grid(row=0, column=0, sticky="nw")
+			self.body = tk.Frame(self.canvas, width=400, height=100, background="white")
+			self.canvas.create_window(0, 0, window=self.body, anchor="nw")
 			self.body.grid_propagate(0)
 
 			# Body title
@@ -11075,18 +11102,26 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.body.link.grid(row=99, column=0, columnspan=99, padx=10, pady=10, sticky="nw")
 			self.body.link.bind("<Button-1>", lambda e:webbrowser.open_new_tab(SC4MP_RELEASES_URL))
 
-			# Resize body and window to fit content
+			# Resize body and window to fit content, up to a height that fits on small screens
 			sc4mp_ui.update()
 			body_height = self.body.link.winfo_y() + 30
-			window_height = body_height + 75
 			self.body.configure(height=body_height)
-			self.maxsize(420, window_height)
-			self.minsize(420, window_height)
+			canvas_height = min(body_height, self.MAX_BODY_HEIGHT)
+			self.canvas.configure(height=canvas_height, scrollregion=(0, 0, 400, body_height))
+			window_width = 420
+			window_height = canvas_height + 75
 
-			# Scrollbar
-			#scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
-			#self.body.configure(yscrollcommand=self.scrollbar.set)
-			#self.scrollbar.grid(row=20, column=1, padx=0, pady=10)
+			# Scrollbar, only when the release notes don't fit
+			if body_height > self.MAX_BODY_HEIGHT:
+				self.scrollbar = ttk.Scrollbar(self.border, orient="vertical", command=self.canvas.yview)
+				self.scrollbar.grid(row=0, column=1, sticky="ns")
+				self.canvas.configure(yscrollcommand=self.scrollbar.set)
+				self.bind("<MouseWheel>", lambda event: self.canvas.yview_scroll(int(-event.delta / 120), "units"))
+				sc4mp_ui.update()
+				window_width += self.scrollbar.winfo_width()
+
+			self.maxsize(window_width, window_height)
+			self.minsize(window_width, window_height)
 
 			# Ok button
 			self.ok_button = ttk.Button(self, text="Ok", command=self.destroy, default="active")
@@ -11141,6 +11176,8 @@ class Logger:
 			self.terminal.reconfigure(errors="replace")	# characters the console can't show (eg. emoji on a cp1252 console) are printed as "?"
 		self.log = Path(SC4MP_LOG_PATH)
 		self.log.unlink(missing_ok=True)
+		self.lock = th.Lock()
+		self.lines = {}
 
 
 	def write(self, message):
@@ -11187,22 +11224,38 @@ class Logger:
 			# Assemble
 			output = color + timestamp + label + type + message
 
-		# Print
-		if self.terminal is not None:
-			try:
-				self.terminal.write(output)
-			except UnicodeEncodeError:
-				# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
-				encoding = getattr(self.terminal, "encoding", None) or "ascii"
-				self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
-		with open(self.log, "a", encoding="utf-8") as log:
-			log.write(output)
-			log.close()
+		# Hold the text until its line ends, so lines from other threads don't run into it
+		thread = th.current_thread()
+		output = self.lines.pop(thread, "") + output
+		if not output.endswith("\n"):
+			self.lines[thread] = output
+			return
+
+		self.print(output)
 
 
 	def flush(self):
 
+		output = self.lines.pop(th.current_thread(), "")
+		if len(output) > 0:
+			self.print(output)
+
 		self.terminal.flush()
+
+
+	def print(self, output):
+
+		with self.lock:
+			if self.terminal is not None:
+				try:
+					self.terminal.write(output)
+				except UnicodeEncodeError:
+					# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
+					encoding = getattr(self.terminal, "encoding", None) or "ascii"
+					self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
+			with open(self.log, "a", encoding="utf-8") as log:
+				log.write(output)
+				log.close()
 
 
 # Main

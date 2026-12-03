@@ -57,12 +57,14 @@ class Game:
 		self.started = threading.Event()
 		self.exited = threading.Event()
 		self.bridge_port = None	# the port the launcher tells the SC4MP DLL to connect to
+		self.bridge_token = None	# and the token it says hello with
 
 
-	def start(self, bridge_port=None):
+	def start(self, bridge_port=None, bridge_token=None):
 		"""Replaces the launcher's `start_sc4`, which returns when the game closes."""
 
 		self.bridge_port = bridge_port
+		self.bridge_token = bridge_token
 		self.started.set()
 		self.exited.wait()
 
@@ -73,19 +75,23 @@ class Game:
 
 
 class FakeDLL:
-	"""Talks to the game monitor like the SC4MP DLL does from inside the game: JSON objects, one per line (see the launcher's `GameBridge`)."""
+	"""Talks to the game monitor like the SC4MP DLL does from inside the game: JSON objects, one per line (see the launcher's `GameBridge`). It says hello with `token`, like the DLL does with the one the launcher passed, or without one, like an older DLL."""
 
 
-	def __init__(self, port):
+	def __init__(self, port, token=None):
 
 		self.socket = socket.create_connection((harness.HOST, port), timeout=10)
 		self.socket.settimeout(None)
 		self.messages = []	# every message received so far
 		self.lock = threading.Lock()
+		self.closed = threading.Event()	# set when the launcher closes the connection
 
 		threading.Thread(target=self.receive, daemon=True).start()
 
-		self.send(type="hello", version="test")
+		if token is None:
+			self.send(type="hello", version="test")
+		else:
+			self.send(type="hello", version="test", token=token)
 
 
 	def receive(self):
@@ -97,6 +103,8 @@ class FakeDLL:
 						self.messages.append(json.loads(line.decode("utf-8")))
 		except (OSError, ValueError):
 			pass	# closed
+		finally:
+			self.closed.set()
 
 
 	def send(self, **message):

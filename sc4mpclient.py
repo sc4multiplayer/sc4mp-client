@@ -4,6 +4,7 @@ import configparser
 import ctypes
 import gc
 import hashlib
+import hmac
 import inspect
 import json
 import math
@@ -11,6 +12,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -877,8 +879,8 @@ def get_sc4_path() -> Optional[Path]:
 	return None
 
 
-def start_sc4(bridge_port=None):
-	"""Attempts to find the install path of SimCity 4 and launches the game with custom launch parameters if found. `bridge_port` is passed to the SC4MP DLL, so it can connect to the game monitor (see `GameBridge`)."""
+def start_sc4(bridge_port=None, bridge_token=None):
+	"""Attempts to find the install path of SimCity 4 and launches the game with custom launch parameters if found. `bridge_port` and `bridge_token` are passed to the SC4MP DLL, so it can connect to the game monitor (see `GameBridge`)."""
 
 	print("Starting SimCity 4...")
 
@@ -969,7 +971,7 @@ def start_sc4(bridge_port=None):
 		# Tell the SC4MP DLL where to connect
 		env = None
 		if bridge_port is not None:
-			env = dict(os.environ, SC4MP_BRIDGE_PORT=str(bridge_port))
+			env = dict(os.environ, SC4MP_BRIDGE_PORT=str(bridge_port), SC4MP_BRIDGE_TOKEN=bridge_token)
 
 		# Launch the game from its own folder, like its shortcut does (some DLL plugins use relative paths, e.g. SC4Fix writes "SC4Fix.log" to the working directory)
 		print(f"- launching directly ('{command}').")
@@ -3857,12 +3859,14 @@ class GameMonitor(th.Thread):
 		# Listen for the SC4MP DLL before the game starts, so the game can be told where to connect (not with the legacy game monitor)
 		self.bridge = GameBridge(self)
 		bridge_port = None
+		bridge_token = None
 		if not uses_legacy_game_monitor():
 			self.bridge.start()
 			bridge_port = self.bridge.port
+			bridge_token = self.bridge.token
 
 		# Start the game launcher thread (starts the game)
-		self.game_launcher = GameLauncher(bridge_port)
+		self.game_launcher = GameLauncher(bridge_port, bridge_token)
 		self.game_launcher.start()
 
 		# Chat messages already shown (recent messages are sent again when the event listener reconnects)
@@ -5981,7 +5985,7 @@ class EventListener(th.Thread):
 class GameBridge(th.Thread):
 	"""Talks to the SC4MP DLL (`sc4mp.dll`) running inside SimCity 4.
 
-	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
+	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL's first is a `hello` with the `token` passed in `SC4MP_BRIDGE_TOKEN`, so only the DLL the launcher started can talk to it, and any other connection is dropped before it's sent anything. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
 
 	The game starts after the player joins, so when the DLL connects it's sent the server's name, the last status and the last few lines again, with `history` set, to fill its chat panel.
 
@@ -5990,6 +5994,9 @@ class GameBridge(th.Thread):
 
 
 	MAX_LINE_LENGTH = 65536
+
+	# How long a new connection has to send its `hello`, so one that says nothing can't keep the DLL out
+	HELLO_TIMEOUT = 10
 
 	# How long a push of the claims waits for more to be asked for, which it then covers
 	CLAIMS_DELAY = 2
@@ -6027,6 +6034,12 @@ class GameBridge(th.Thread):
 		self.listener.listen(1)
 		self.listener.settimeout(1)	# so `stop()` is noticed while waiting
 		self.port = self.listener.getsockname()[1]
+
+		# Passed to the game with the port, so only the DLL the launcher started can connect (see `read_hello`)
+		self.token = secrets.token_hex(16)
+
+		# Whether a connection was dropped for not starting with a `hello` with the token, which is only warned about once, since an older DLL tries again every few seconds
+		self.refused = False
 
 		self._socket = None
 		self._send_lock = th.Lock()
@@ -6075,10 +6088,7 @@ class GameBridge(th.Thread):
 				except OSError:
 					break	# stopped
 
-				connection.settimeout(None)
-
-				with self._send_lock:
-					self._socket = connection
+				connection.settimeout(self.HELLO_TIMEOUT)	# the DLL says hello right away
 
 				try:
 					self.receive(connection)
@@ -6086,10 +6096,12 @@ class GameBridge(th.Thread):
 					print(f"[WARNING] Lost the connection to the SC4MP DLL. {e}")
 				finally:
 					with self._send_lock:
+						accepted = self._socket is not None
 						self._socket = None
 					connection.close()
 					self.saving = False	# a save that was in progress won't be reported anymore
-					print("- the SC4MP DLL disconnected")
+					if accepted:
+						print("- the SC4MP DLL disconnected")
 
 		except Exception as e:
 
@@ -6099,6 +6111,24 @@ class GameBridge(th.Thread):
 	def receive(self, connection):
 
 		with connection.makefile("rb") as file:
+
+			# Only the DLL the launcher started knows the token, so anything else is dropped before it's sent anything
+			hello = self.read_hello(file)
+			if hello is None:
+				if not self.refused:
+					print("[WARNING] Dropped a connection to the SC4MP DLL bridge that didn't start with a hello with the launcher's token. If it's the SC4MP DLL, it's older than the launcher and has to be updated.")
+					self.refused = True
+				return
+
+			connection.settimeout(None)
+			with self._send_lock:
+				self._socket = connection
+
+			try:
+				self.handle(hello)
+			except Exception as e:
+				show_error(f"Unable to handle a message from the SC4MP DLL.\n\n{e}", no_ui=True)
+
 			while True:
 
 				line = file.readline(self.MAX_LINE_LENGTH)
@@ -6119,6 +6149,30 @@ class GameBridge(th.Thread):
 					self.handle(message)
 				except Exception as e:
 					show_error(f"Unable to handle a message from the SC4MP DLL.\n\n{e}", no_ui=True)
+
+
+	def read_hello(self, file) -> Optional[dict]:
+		"""Returns the first message of a new connection if it's a `hello` with the launcher's token, or `None` if it isn't, or if nothing comes within `HELLO_TIMEOUT`."""
+
+		try:
+			line = file.readline(self.MAX_LINE_LENGTH)
+		except socket.timeout:
+			return None
+
+		try:
+			message = json.loads(line.decode("utf-8", errors="replace"))
+		except ValueError:
+			return None
+
+		if not isinstance(message, dict) or message.get('type') != 'hello':
+			return None
+
+		# Compared in constant time, so the token can't be guessed a character at a time
+		token = message.get('token')
+		if not isinstance(token, str) or not hmac.compare_digest(token.encode(), self.token.encode()):
+			return None
+
+		return message
 
 
 	def handle(self, message: dict) -> None:
@@ -6601,7 +6655,7 @@ class GameLauncher(th.Thread):
 
 
 
-	def __init__(self, bridge_port=None):
+	def __init__(self, bridge_port=None, bridge_token=None):
 		
 		super().__init__()
 
@@ -6609,6 +6663,7 @@ class GameLauncher(th.Thread):
 		sc4mp_game_launcher = self
 
 		self.bridge_port = bridge_port
+		self.bridge_token = bridge_token
 
 		self.game_running = True
 		self.setDaemon(True)
@@ -6620,7 +6675,7 @@ class GameLauncher(th.Thread):
 
 			set_thread_name("GlThread", enumerate=False)
 
-			start_sc4(self.bridge_port)
+			start_sc4(self.bridge_port, self.bridge_token)
 
 		except Exception as e:
 

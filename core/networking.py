@@ -1,5 +1,6 @@
 import errno
 import socket
+import ssl
 import json
 import struct
 import hashlib
@@ -12,6 +13,8 @@ BUFFER_SIZE = 4096
 MAX_JSON_SIZE = 64_000_000	# bytes. File tables are the largest messages, and even big plugin folders make a few MB
 
 MESSAGE_PROTOCOL = 'SC4MP'
+
+TLS_HANDSHAKE = b'\x16'	# the first byte of a TLS handshake, while plain messages start with `MESSAGE_PROTOCOL`
 
 MESSAGE_TYPE_REQUEST = 'Req'
 MESSAGE_TYPE_RESPONSE = 'Res'
@@ -308,6 +311,10 @@ def interpret_socket_error(e: BaseException) -> str:
     of what went wrong. Useful for logging or rethrowing as a higher-level error.
     """
 
+    # Before `OSError`, since TLS error numbers aren't errno values
+    if isinstance(e, ssl.SSLError):
+        return f"TLS error: {e.reason or e}"
+
     if isinstance(e, socket.timeout):
         return "Connection timed out."
 
@@ -396,6 +403,29 @@ def pretty_exception(e):
 		)
 
 
+def client_tls_context() -> ssl.SSLContext:
+	"""TLS settings for launchers. Most servers have a self-signed certificate, which no certificate authority can vouch for, so instead of verifying it here, launchers remember its fingerprint and warn when it changes (trust on first use)."""
+
+	context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+	context.check_hostname = False
+	context.verify_mode = ssl.CERT_NONE
+	context.minimum_version = ssl.TLSVersion.TLSv1_2
+	context.sslsocket_class = TLSSocket
+
+	return context
+
+
+def server_tls_context(certfile, keyfile) -> ssl.SSLContext:
+	"""TLS settings for servers, with their certificate."""
+
+	context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+	context.minimum_version = ssl.TLSVersion.TLSv1_2
+	context.load_cert_chain(certfile, keyfile)
+	context.sslsocket_class = TLSSocket
+
+	return context
+
+
 class Socket(socket.socket):
 
 
@@ -456,6 +486,28 @@ class Socket(socket.socket):
 	def recv_exact(self, length: int) -> bytes:
 		
 		return recv_exact(self, length)
+
+
+	def tls_requested(self) -> bool:
+		"""Whether the other side started a TLS handshake rather than sending a plain message (launchers from before TLS), without taking anything off the connection."""
+
+		try:
+			return self.recv(1, socket.MSG_PEEK) == TLS_HANDSHAKE
+		except Exception as e:
+			raise pretty_exception(e) from e
+
+
+	def start_tls(self, context: ssl.SSLContext, server_side=False):
+		"""Returns this connection wrapped in TLS. This socket can't be used after, even if the handshake fails."""
+
+		try:
+			s = context.wrap_socket(self, server_side=server_side)
+		except Exception as e:
+			raise pretty_exception(e) from e
+
+		s.headers = self.headers
+
+		return s
 
 
 class ClientSocket(Socket):
@@ -686,6 +738,16 @@ class ServerSocket(Socket):
 		connection.set_headers(**self.headers)
 
 		return connection, address
+
+
+class TLSSocket(ClientSocket, ssl.SSLSocket):
+	"""A connection wrapped in TLS, which works like a plain one. It's made by `Socket.start_tls()`, so `__init__()` isn't called."""
+
+
+	def fingerprint(self) -> str:
+		"""The SHA-256 hash of the other side's certificate."""
+
+		return hashlib.sha256(self.getpeercert(binary_form=True)).hexdigest()
 
 
 class BaseRequestHandler(Thread):

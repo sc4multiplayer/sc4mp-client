@@ -76,7 +76,7 @@ jobs:
             --body "Merges feature into main for the next minor version. Opened by the release workflow, since feature has changes that main doesn't have."
 
       # Fixes merged into main reach feature through a pull request straight from main, with no branch in between.
-      # If it has conflicts, the nightly Code Drift task opens a branch with them fixed instead, since they can't be fixed on main
+      # If it has conflicts, the Drift workflow has Claude open a branch with them fixed instead, since they can't be fixed on main
       - name: Open the pull request from main to feature
         if: github.ref_name == 'main'
         continue-on-error: true

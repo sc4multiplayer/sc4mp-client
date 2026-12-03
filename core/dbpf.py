@@ -3,22 +3,25 @@ import struct
 
 
 class DBPF:
-	"""Reads the DBPF files SimCity 4 saves (savegames, `SimCity 4.cfg`), and writes copies of savegames with a subfile replaced.
+	"""
+	Reads the DBPF files SimCity 4 saves (savegames, `SimCity 4.cfg`), and writes copies of savegames with a subfile replaced.
 
 	Only what SC4MP needs is read: the header and index when the file is opened, and single subfiles when they're asked for. The
-	decompression follows the PHP DBPF reader SC4MP was first written from."""
+	decompression follows the PHP DBPF reader SC4MP was first written from.
+	"""
 
 
 	MAX_DECOMPRESSED_SIZE = 4_000_000	# bytes. The subfiles read here are a few KB, so more means the file is broken or malicious
 
-	# A compressed subfile starts with its compressed size (4 bytes), the compression ID 0xFB10 (2 bytes) and its decompressed size (3
-	# bytes), before the compressed data
+	# A compressed subfile starts with its compressed size (4 bytes), the compression ID 0xFB10 (2 bytes) and its decompressed size (3 bytes), before the compressed data
 	NONSENSE_BYTE_OFFSET = 9
 
 
 	def __init__(self, filename, offset=0, error_callback=None, require_identifier=True):
-		"""Opens `filename` and reads its header and index. `error_callback(text)` is told about subfiles that can't be read, instead of
-		raising, since a city with one broken subfile can still be used. `offset` is where the DBPF data starts in the file."""
+		"""
+		Opens `filename` and reads its header and index. `error_callback(text)` is told about subfiles that can't be read, instead of
+		raising, since a city with one broken subfile can still be used. `offset` is where the DBPF data starts in the file.
+		"""
 
 		print(f'Parsing "{filename}"...')
 
@@ -92,7 +95,8 @@ class DBPF:
 
 
 	def decompress(self, length):
-		"""Decompresses `length` bytes from where the file is (the data of a compressed subfile, after its 9 header bytes), and returns the
+		"""
+		Decompresses `length` bytes from where the file is (the data of a compressed subfile, after its 9 header bytes), and returns the
 		data as a stream to read the subfile's fields from.
 
 		SC4 compresses subfiles with QFS (RefPack): a series of control characters, each followed by some bytes to copy as they are
@@ -100,7 +104,8 @@ class DBPF:
 
 		`length` is the subfile's size from the index, which includes the 9 header bytes, so this reads a few bytes past the end of the
 		subfile. Hashes of decompressed subfiles that the server stores (eg. `date_subfile_hashes`) and the launcher compares were made
-		this way, so it stays like this: `get_SC4ReadRegionalCity` and `write_subfile` take the extra bytes into account."""
+		this way, so it stays like this: `get_SC4ReadRegionalCity` and `write_subfile` take the extra bytes into account.
+		"""
 
 		answer = bytearray()	# a bytearray, since adding to bytes copies them each time
 
@@ -108,8 +113,7 @@ class DBPF:
 
 			while length > 0 and len(answer) <= self.MAX_DECOMPRESSED_SIZE:
 
-				# How many plain bytes follow, how many to copy from what's decompressed, and from how far back, depending on the
-				# control character's range
+				# How many plain bytes follow, how many to copy from what's decompressed, and from how far back, depending on the control character's range
 				cc = self.read_UL1(self.file)
 				length -= 1
 
@@ -169,8 +173,7 @@ class DBPF:
 					try:
 						answer.append(answer[fromoffset + index])
 					except IndexError:
-						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see
-						# above). What was decompressed until then is the whole subfile.
+						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see above). What was decompressed until then is the whole subfile.
 						return io.BytesIO(answer)
 
 		except Exception:
@@ -186,28 +189,36 @@ class DBPF:
 	# Readers of the little-endian values DBPF files are made of. They read from the file, or from `file` (eg. a decompressed subfile).
 
 	def read_UL1(self, file=None):
-		"""Reads an unsigned byte."""
+		"""
+		Reads an unsigned byte.
+		"""
 		if file is None:
 			file = self.file
 		return struct.unpack('<B', file.read(1))[0]
 
 
 	def read_UL2(self, file=None):
-		"""Reads an unsigned 2-byte integer."""
+		"""
+		Reads an unsigned 2-byte integer.
+		"""
 		if file is None:
 			file = self.file
 		return struct.unpack('<H', file.read(2))[0]
 
 
 	def read_UL4(self, file=None):
-		"""Reads an unsigned 4-byte integer."""
+		"""
+		Reads an unsigned 4-byte integer.
+		"""
 		if file is None:
 			file = self.file
 		return struct.unpack('<L', file.read(4))[0]
 
 
 	def read_unistr(self, file=None, length=None):
-		"""Reads a string that starts with its length in bytes (unless `length` is given)."""
+		"""
+		Reads a string that starts with its length in bytes (unless `length` is given).
+		"""
 		if file is None:
 			file = self.file
 		if length is None:
@@ -216,7 +227,9 @@ class DBPF:
 
 
 	def read_nullstring(self, file=None):
-		"""Reads a string that ends with a null byte, as in `SimCity 4.cfg`."""
+		"""
+		Reads a string that ends with a null byte, as in `SimCity 4.cfg`.
+		"""
 		if file is None:
 			file = self.file
 		text = ""
@@ -229,41 +242,53 @@ class DBPF:
 
 
 	def read_ID(self, file=None):
-		"""Reads a type, group or instance ID, as the lowercase hex SC4 tools show them (eg. "ca027edb")."""
+		"""
+		Reads a type, group or instance ID, as the lowercase hex SC4 tools show them (eg. "ca027edb").
+		"""
 		if file is None:
 			file = self.file
 		return file.read(4)[::-1].hex()
 
 
 	def get_indexData_entry_by_type_ID(self, type_id):
-		"""Returns the index entry of the first subfile of type `type_id`, or `None`. The subfiles read here are the only one of their type in
-		a savegame, so the type is enough to find them."""
+		"""
+		Returns the index entry of the first subfile of type `type_id`, or `None`. The subfiles read here are the only one of their type in
+		a savegame, so the type is enough to find them.
+		"""
 		for entry in self.indexData:
 			if entry['typeID'] == type_id:
 				return entry
 
 
 	def goto_subfile(self, type_id):
-		"""Moves to the start of the subfile of type `type_id`, to read it."""
+		"""
+		Moves to the start of the subfile of type `type_id`, to read it.
+		"""
 		entry = self.get_indexData_entry_by_type_ID(type_id)
 		self.file.seek(entry['offset'])
 
 
 	def get_subfile_size(self, type_id):
-		"""Returns the size of the subfile of type `type_id` in the file (compressed, with its header)."""
+		"""
+		Returns the size of the subfile of type `type_id` in the file (compressed, with its header).
+		"""
 		entry = self.get_indexData_entry_by_type_ID(type_id)
 		return entry['filesize']
 
 
 	def get_subfile_header(self, type_id):
-		"""Returns the header of a compressed subfile: its compressed size, the compression ID (`0xfb10`) and its decompressed size."""
+		"""
+		Returns the header of a compressed subfile: its compressed size, the compression ID (`0xfb10`) and its decompressed size.
+		"""
 		self.goto_subfile(type_id)
 		header = self.file.read(self.NONSENSE_BYTE_OFFSET)
 		return (struct.unpack("<L", header[0:4])[0], struct.unpack("<H", header[4:6])[0], int.from_bytes(header[6:9], "big"))
 
 
 	def decompress_subfile(self, type_id):
-		"""Returns the decompressed data of the subfile of type `type_id` as a stream (see `decompress`)."""
+		"""
+		Returns the decompressed data of the subfile of type `type_id` as a stream (see `decompress`).
+		"""
 		self.goto_subfile(type_id)
 		self.file.read(self.NONSENSE_BYTE_OFFSET)
 		return self.decompress(self.get_subfile_size(type_id))
@@ -271,8 +296,10 @@ class DBPF:
 
 	@staticmethod
 	def compress(data):
-		"""Returns `data` as a compressed subfile, in the simplest way (plain bytes only): a valid compressed subfile, just not a smaller one.
-		The server only rewrites small subfiles, so being simple and easy to check matters more than size."""
+		"""
+		Returns `data` as a compressed subfile, in the simplest way (plain bytes only): a valid compressed subfile, just not a smaller one.
+		The server only rewrites small subfiles, so being simple and easy to check matters more than size.
+		"""
 
 		compressed = bytearray()
 		position = 0
@@ -288,7 +315,9 @@ class DBPF:
 
 
 	def write_subfile(self, type_id, data, filename):
-		"""Writes a copy of the file to `filename`, with the compressed subfile `type_id` replaced by `data`. Only that subfile and the directory (which has its decompressed size) change. They're written after the rest of the file, followed by a new index, so every other subfile keeps its bytes and where it is."""
+		"""
+		Writes a copy of the file to `filename`, with the compressed subfile `type_id` replaced by `data`. Only that subfile and the directory (which has its decompressed size) change. They're written after the rest of the file, followed by a new index, so every other subfile keeps its bytes and where it is.
+		"""
 
 		self.file.seek(0)
 		original = self.file.read()
@@ -361,12 +390,16 @@ class DBPF:
 
 
 class SC4Config(DBPF):
-	"""`SimCity 4.cfg`, where the game keeps the last city, mayor and region the player used. The launcher reads it to tell which city
-	the player was in."""
+	"""
+	`SimCity 4.cfg`, where the game keeps the last city, mayor and region the player used. The launcher reads it to tell which city
+	the player was in.
+	"""
 
 
 	def get_simcity_4_cfg(self):
-		"""Returns the last city, mayor and region names, which are at fixed places in the settings subfile."""
+		"""
+		Returns the last city, mayor and region names, which are at fixed places in the settings subfile.
+		"""
 
 		data = self.decompress_subfile("a9dd6e06")
 
@@ -385,13 +418,17 @@ class SC4Config(DBPF):
 
 
 class SC4Savegame(DBPF):
-	"""A city's savegame. The region view subfile is what the region view shows of the city (where it is, its size, population, names), and
-	what its neighbours are loaded with (connections and deals), which is what SC4MP needs to know and to keep in step."""
+	"""
+	A city's savegame. The region view subfile is what the region view shows of the city (where it is, its size, population, names), and
+	what its neighbours are loaded with (connections and deals), which is what SC4MP needs to know and to keep in step.
+	"""
 
 
 	def get_SC4ReadRegionalCity(self):
-		"""Reads the region view subfile ("ca027edb") into `SC4ReadRegionalCity` and returns it. A field that can't be read is `None` (or 0
-		for the mayor rating), so a city with an unusual subfile can still be listed."""
+		"""
+		Reads the region view subfile ("ca027edb") into `SC4ReadRegionalCity` and returns it. A field that can't be read is `None` (or 0
+		for the mayor rating), so a city with an unusual subfile can still be listed.
+		"""
 
 		data = self.decompress_subfile("ca027edb")
 
@@ -523,7 +560,9 @@ class SC4Savegame(DBPF):
 
 
 	def write_SC4ReadRegionalCity(self, filename):
-		"""Writes a copy of the savegame to `filename` with the `pendingConnections` and `neighborDeals` of `SC4ReadRegionalCity` (see `get_SC4ReadRegionalCity` and `write_subfile`)."""
+		"""
+		Writes a copy of the savegame to `filename` with the `pendingConnections` and `neighborDeals` of `SC4ReadRegionalCity` (see `get_SC4ReadRegionalCity` and `write_subfile`).
+		"""
 
 		pending = struct.pack("<L", len(self.SC4ReadRegionalCity['pendingConnections'])) + b"".join(self.SC4ReadRegionalCity['pendingConnections'])
 		deals = b""
@@ -537,7 +576,9 @@ class SC4Savegame(DBPF):
 
 
 	def read_count(self, data):
-		"""Reads the count of a list in the region view subfile, or raises an error if it's more than real cities have (a few dozen)."""
+		"""
+		Reads the count of a list in the region view subfile, or raises an error if it's more than real cities have (a few dozen).
+		"""
 
 		count = self.read_UL4(data)
 		if count > 4096:
@@ -546,7 +587,9 @@ class SC4Savegame(DBPF):
 
 
 	def skip_properties(self, data):
-		"""Skips the list of properties of a neighbour connection or deal in the region view subfile, or raises an error if it has a value type that isn't known."""
+		"""
+		Skips the list of properties of a neighbour connection or deal in the region view subfile, or raises an error if it has a value type that isn't known.
+		"""
 
 		VALUE_SIZES = {1: 1, 2: 2, 3: 4, 7: 4, 8: 8, 9: 4, 11: 1}	# bytes, by value type
 
@@ -567,13 +610,17 @@ class SC4Savegame(DBPF):
 
 	@staticmethod
 	def get_neighbor_deal_tiles(deal):
-		"""Returns the two tiles of a neighbour deal record: the other city's, and this city's."""
+		"""
+		Returns the two tiles of a neighbour deal record: the other city's, and this city's.
+		"""
 
 		return struct.unpack_from("<ii", deal, 6), struct.unpack_from("<ii", deal, 34)
 
 
 	def get_cSC4BudgetSimulator(self):
-		"""Reads the city's funds from the budget subfile ("e990be01") into `cSC4BudgetSimulator` and returns it."""
+		"""
+		Reads the city's funds from the budget subfile ("e990be01") into `cSC4BudgetSimulator` and returns it.
+		"""
 
 		data = self.decompress_subfile("e990be01")
 
@@ -587,10 +634,9 @@ class SC4Savegame(DBPF):
 		return self.cSC4BudgetSimulator
 
 
-if __name__ == "__main__":
+def main():
 
-	# For looking into a savegame or `SimCity 4.cfg` by hand: prints what's read, and writes a savegame's region view and budget subfiles
-	# decompressed, next to where it's run, to look at in a hex editor
+	# For looking into a savegame or `SimCity 4.cfg` by hand: prints what's read, and writes a savegame's region view and budget subfiles decompressed, next to where it's run, to look at in a hex editor
 
 	import sys
 
@@ -620,3 +666,7 @@ if __name__ == "__main__":
 		cfg = SC4Config(filename, 0, error)
 
 		print(cfg.get_simcity_4_cfg())
+
+
+if __name__ == "__main__":
+	main()

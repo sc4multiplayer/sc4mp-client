@@ -9744,6 +9744,8 @@ class ServerDetailsUI(tk.Toplevel):
 			return
 
 		cities = {}
+		regions = []
+		city_regions = {}
 		for region in os.listdir(regions_directory):
 
 			region_database: Union[dict, None] = self.load_json(regions_directory / region / "_Database" / "region.json")
@@ -9751,11 +9753,14 @@ class ServerDetailsUI(tk.Toplevel):
 			if not region_database:
 				continue
 
+			regions.append(region)
+
 			for coords, entry in region_database.items():
 
 				if entry is not None:
 
 					city_id = f"{region.replace(' ', '_')}_{coords}"
+					city_regions[city_id] = region
 
 					city_name = entry.get("city_name", "New City")
 					mayor_name = entry.get("mayor_name", "Defacto")
@@ -9868,11 +9873,46 @@ class ServerDetailsUI(tk.Toplevel):
 
 		self.cities_frame = StatisticsTreeUI(self.notebook, columns=columns, formats=formats, data=cities)
 
+		# Region combo box, to show the cities of one region at a time
+		#  -> on a server with several regions, every city is in one long list
+		#  -> without it, there's no way to tell which region a city is in
+		self.cities_frame.region_combo_box = ttk.Combobox(self.cities_frame, width=30, state="readonly")
+		self.cities_frame.region_combo_box["values"] = ["All regions"] + sorted(regions)
+		self.cities_frame.region_combo_box.current(0)
+		self.cities_frame.region_combo_box.grid(row=0, column=0, columnspan=2, sticky="nw", pady=(0,10))
+		self.cities_frame.region_combo_box.bind("<<ComboboxSelected>>", lambda event: self.filter_cities_by_region(cities, city_regions))
+
+		# The list is two rows (of 20 pixels) shorter, to make room for the combo box
+		#  -> the window is the same size for every tab, so a taller tab would hide the buttons below the list
+		self.cities_frame.tree.configure(height=13)
+		self.cities_frame.tree_canvas.configure(height=283)
+
 		self.cities_frame.tree["displaycolumns"] = ["#8", "#9"]
 
 		self.cities_frame.button.configure(command=self.expand_cities_treeview, text="Expand")
 
 		self.notebook.add(self.cities_frame, text="Cities")
+
+
+	def filter_cities_by_region(self, cities, city_regions):
+
+		region_index = self.cities_frame.region_combo_box.current()
+		region = self.cities_frame.region_combo_box.get()
+
+		# The tree lists the cities in its data, so its data becomes the cities of the region picked
+		#  -> "All regions", the first choice, keeps every city
+		region_cities = {}
+		for city_id, entry in cities.items():
+			if region_index > 0 and city_regions[city_id] != region:
+				continue
+			region_cities[city_id] = entry
+		self.cities_frame.data = region_cities
+
+		# Refill the tree, sorted by the same column as before
+		for item in self.cities_frame.tree.get_children(""):
+			self.cities_frame.tree.delete(item)
+		self.cities_frame.sort_data()
+		self.cities_frame.populate_treeview()
 
 
 	def expand_cities_treeview(self):
@@ -10057,10 +10097,10 @@ class StatisticsTreeUI(tk.Frame):
 		self.query = ""
 
 
-		# Tree frame
+		# Tree frame (row 0 is left free for anything shown above the tree, eg. the region combo box of the Cities tab)
 
 		self.tree_frame = tk.Frame(self)
-		self.tree_frame.grid(row=0, column=0, columnspan=2)
+		self.tree_frame.grid(row=1, column=0, columnspan=2)
 
 
 		# Tree canvas
@@ -10110,13 +10150,13 @@ class StatisticsTreeUI(tk.Frame):
 		# Button
 
 		self.button = ttk.Button(self, text="Button")
-		self.button.grid(row=1, column=0, sticky="nw", padx=(0,10), pady=(10,0))
+		self.button.grid(row=2, column=0, sticky="nw", padx=(0,10), pady=(10,0))
 
 
 		# Entry
 
 		self.entry = ttk.Entry(self)
-		self.entry.grid(row=1, column=1, sticky="ne", padx=(10,15), pady=(12, 0))
+		self.entry.grid(row=2, column=1, sticky="ne", padx=(10,15), pady=(12, 0))
 
 
 	def sort_data(self):

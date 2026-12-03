@@ -9,7 +9,9 @@
 #   Otherwise it asks on the issue, or says briefly why it won't. The "no bot" label keeps it off an issue.
 # - "check": when a pull request Claude made is opened, a separate run checks it like a reviewer would, fixes what it's sure
 #   about, and says in a comment what it checked, changed and left for a person.
-# - "tests": when the Tests workflow fails on a pull request Claude made, Claude finds out why and pushes a fix (twice at most).
+# - "tests": when the Tests workflow (or the DLL's Build) fails on a pull request Claude made, Claude finds out why and pushes a
+#   fix (twice at most).
+# - "labels" isn't Claude: it swaps a pull request's "needs test: automated/build" label for "tested: ..." when CI passes, and back.
 # All of them run on the org's CLAUDE_CODE_OAUTH_TOKEN secret, made with `claude setup-token`, so runs count against that Claude subscription.
 # They all use Opus (`--model opus`, which follows the newest Opus) rather than the action's default, since they write and check code.
 
@@ -26,9 +28,10 @@ on:
     types: [opened]
   pull_request:
     types: [opened, ready_for_review]
-  # Only the launcher and the server have a Tests workflow, so in the other repositories this never happens
+  # Only the launcher and the server have a Tests workflow, and only the DLL has a Build workflow, so in the other
+  # repositories this never happens
   workflow_run:
-    workflows: [Tests]
+    workflows: [Tests, Build]
     types: [completed]
 
 jobs:
@@ -264,7 +267,7 @@ jobs:
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*),Bash(python:*),Bash(pip install:*),Bash(curl:*)"
 
   tests:
-    # The Tests workflow failed on a pull request Claude made, so Claude finds out why and fixes it, instead of the pull request
+    # The Tests or Build workflow failed on a pull request Claude made, so Claude finds out why and fixes it, instead of the pull request
     # waiting for someone to notice. Only for the pull request's newest push, since a newer one has its own run.
     # Each fix is a commit with a "Tests-Fix:" line, and there are two at most per pull request, so a failure Claude can't fix
     # (eg. one caused by main or by the other repository) doesn't keep it going round.
@@ -355,14 +358,15 @@ jobs:
             Pull request: #${{ github.event.workflow_run.pull_requests[0].number }} (branch ${{ steps.check.outputs.branch }})
             Failed run: ${{ github.event.workflow_run.html_url }} (run ${{ github.event.workflow_run.id }})
 
-            The Tests workflow failed on this pull request, which Claude made. Find out why and fix it.
+            The ${{ github.event.workflow_run.name }} workflow failed on this pull request, which Claude made. Find out why and fix it.
             First gather as much context as you need: read CLAUDE.md, the failed run's log
             (gh run view ${{ github.event.workflow_run.id }} --log-failed), the pull request and its discussion (gh pr view
             --comments, gh pr diff), the issue it closes, the code involved and the tests.
-            Reproduce the failure here (Python 3.8 is set up, and for the launcher SC4MP_SERVER_PATH points to the server's copy),
-            then fix its cause in this pull request's code, following the repository's existing conventions. Never make a test
-            pass by weakening it or skipping it. Run the tests again, then commit with a message whose last line is
-            "Tests-Fix: ${{ github.event.workflow_run.id }}", and push.
+            Reproduce the failure here if you can (Python 3.8 is set up, and for the launcher SC4MP_SERVER_PATH points to the
+            server's copy; the DLL only builds on Windows, so for a failed Build, work from the log), then fix its cause in this
+            pull request's code, following the repository's existing conventions. Never make a test or a check pass by weakening
+            it or skipping it. Run the tests again where you can, then commit with a message whose last line is
+            "Tests-Fix: ${{ github.event.workflow_run.id }}", and push: the workflow runs again on the push.
             If the failure isn't caused by this pull request (eg. it fails on main too, comes from the other repository, or is a
             test that fails by chance), change nothing and say so instead.
             The other SC4MP repositories are in ${{ runner.temp }}/sc4multiplayer (sc4mp-server, sc4mp-dll and so on), to read
@@ -378,6 +382,54 @@ jobs:
             --add-dir ${{ runner.temp }}/sc4multiplayer
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh run view:*),Bash(gh api:*),Bash(python:*),Bash(pip install:*),Bash(curl:*)"
 
+  labels:
+    # Not Claude: keeps the test labels in step with CI. When the Tests workflow (or the DLL's Build) finishes on a pull request's
+    # newest push, "needs test: automated" (or "build") becomes "tested: ..." if it passed, and goes back if a later push fails, so
+    # the label always says whether the newest code passed. Pull requests without either label are left alone.
+    if: |
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Swap the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          if [ -z "$PULL_REQUEST" ] || [ "$(gh api "repos/$REPOSITORY/pulls/$PULL_REQUEST" --jq .head.sha)" != "$HEAD_SHA" ]; then
+            echo "The run isn't for a pull request's newest push."
+            exit 0
+          fi
+          if [ "$WORKFLOW" = Build ]; then
+            KIND=build
+          else
+            KIND=automated
+          fi
+          if [ "$CONCLUSION" = success ]; then
+            OLD="needs test: $KIND"
+            NEW="tested: $KIND"
+          else
+            OLD="tested: $KIND"
+            NEW="needs test: $KIND"
+          fi
+          if ! gh api "repos/$REPOSITORY/issues/$PULL_REQUEST/labels" --jq '.[].name' | grep -qxF "$OLD"; then
+            echo "Pull request #$PULL_REQUEST doesn't have the \"$OLD\" label."
+            exit 0
+          fi
+          gh api -X DELETE "repos/$REPOSITORY/issues/$PULL_REQUEST/labels/$(jq -rn --arg label "$OLD" '$label | @uri')" --silent
+          gh api "repos/$REPOSITORY/issues/$PULL_REQUEST/labels" -f "labels[]=$NEW" --silent
+          echo "Pull request #$PULL_REQUEST: \"$OLD\" -> \"$NEW\""
+
   review:
     # A review by an org member (not a bot) on a pull request Claude made, without @claude, since the job above answers those.
     # Only the review event, not each of its comments, so a review with many comments starts one run. GitHub makes a review for a
@@ -391,8 +443,8 @@ jobs:
       (contains(github.event.pull_request.body, 'Generated with [Claude Code]') || contains(github.event.pull_request.body, 'Generated by [Claude Code]')) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !(github.event.review.state == 'approved' && github.event.review.body == '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     # One run at a time per pull request, so two quick reviews don't make changes over each other. GitHub keeps only the newest
     # waiting run, so each run answers every review and comment not answered yet, not just the one that started it.
     concurrency:
@@ -410,6 +462,24 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0  # the whole history, for git log and git blame
+      # Python 3.8 and the other SC4MP repositories, like in the "issue" job
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: Install Tk
+        run: python -c "import tkinter" || (sudo apt-get update && sudo apt-get install -y libtk8.6 && python -c "import tkinter")
+      - name: Copy the other SC4MP repositories
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sc4multiplayer"
+          for name in sc4mp-client sc4mp-server sc4mp-dll sc4mp-api sc4mp-invite www.sc4mp.org sc4mp-server-docker sc4mp-api-docker; do
+            if [ "sc4multiplayer/$name" = "$REPOSITORY" ]; then
+              continue
+            fi
+            git clone --quiet --filter=blob:none "https://github.com/sc4multiplayer/$name" "$RUNNER_TEMP/sc4multiplayer/$name" || echo "Couldn't copy $name."
+          done
+          echo "SC4MP_SERVER_PATH=$RUNNER_TEMP/sc4multiplayer/sc4mp-server" >> "$GITHUB_ENV"
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -434,12 +504,17 @@ jobs:
             calls it, the documentation, the tests and the git history of the lines in question (git log, git blame).
             Then do what the reviews ask: make the changes on this branch following the repository's existing conventions,
             commit and push them, and reply to each comment saying what you changed, or answer it if it's a question.
-            If you can't test a change here, say so in your reply and say what still needs checking by hand.
+            Test your changes for real where you can (Python 3.8 is set up, and for the launcher SC4MP_SERVER_PATH points to the
+            server's copy): run the tests and what you changed, and put the commands and output in your reply. On pull requests
+            opened by claude[bot] the action doesn't allow running code. What you can't test here (eg. the DLL, Windows or the
+            game), say in your reply, with what still needs checking by hand.
+            The other SC4MP repositories are in ${{ runner.temp }}/sc4multiplayer, to read for changes that span them.
             If something is unclear or you disagree, say so in a reply instead of guessing.
             End every reply with the line "🤖 Generated with [Claude Code](https://claude.com/claude-code)".
             Never merge or close the pull request, and never change version numbers.
           # Only what answering a review needs, and a cap on how much one review can do, to keep usage down
           claude_args: |
             --model opus
-            --max-turns 40
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*)"
+            --max-turns 50
+            --add-dir ${{ runner.temp }}/sc4multiplayer
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*),Bash(python:*),Bash(pip install:*),Bash(curl:*)"

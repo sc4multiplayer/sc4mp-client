@@ -123,10 +123,11 @@ Python (the launcher, server, API and invites):
   visible. Anything visible also needs checking on Windows (and Windows 7 where it matters).
 - **Say what you couldn't test.** If you can't run the tests, build, or check something on Windows or in game (eg. you're the GitHub bot
   or a cloud session), say so in the PR and list what still needs checking by hand. Never claim a test you didn't run.
-- **Label what testing a PR needs.** When you open one, add a `needs test: <kind>` label for each kind of test it needs, so anyone can
-  see what's left: `build` (eg. the DLL's Build workflow or `docker build`), `automated` (the repository's tests), `by hand` (eg. running
-  the API or opening the website in a browser), `Windows`, `Windows 7` or `in game`. When a test is done and passes, swap its label for
-  `tested: <kind>`. If one fails, add `tested: failed` and say in a comment what failed. Only add a `tested:` label for a test you ran.
+- **Label what testing a PR needs.** When you open one, add a `needs test: <kind>` label for each kind of test it needs, so anyone can see
+  what's left: `build` (eg. the DLL's Build workflow or `docker build`), `automated` (the repository's tests), `by hand` (eg. running the
+  API or opening the website in a browser), `Windows`, `Windows 7` or `in game`. When a test is done and passes, swap its label for
+  `tested: <kind>` (the GitHub bot does this for `automated`, and for `build` in the DLL, when CI finishes). If one fails, add
+  `tested: failed` and say in a comment what failed. Only add a `tested:` label for a test you ran.
 - **Only add an automated test that would catch a real bug.** Check it fails without your change and passes with it, and say so in the
   PR. Test behaviour that matters to players and hosts (savegames, syncing, the protocol, safety checks) through the real code, eg. a real
   server and real files, rather than mocking the thing being tested.

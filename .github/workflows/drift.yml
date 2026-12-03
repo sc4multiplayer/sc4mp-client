@@ -1,0 +1,261 @@
+name: Drift
+
+# Keeps the launcher, the server and the API from drifting apart. The same file is in all three repositories.
+#  -> core/ is shared code and must be the same files in all of them: any file whose newest change is in another
+#     repository goes into a "Sync core/" pull request here
+#  -> fixes merged into main must reach feature: the release workflow opens "Merge main into feature", and when that
+#     has conflicts, Claude opens an issue and a pull request with them resolved
+# It runs after each push to main or feature, and once a night for changes that landed in the other repositories.
+# Nothing is merged here: the pull requests are reviewed and merged by hand.
+on:
+  push:
+    branches: [main, feature]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+# One run at a time, so two quick pushes don't push the same branch or open the same pull request twice
+concurrency:
+  group: drift
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  core:
+    name: Sync core/ (${{ matrix.branch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # main and feature are compared separately, since feature's core/ is often ahead of main's
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [main, feature]
+
+    # Who the sync commits are made by, like the release workflow's
+    env:
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+    steps:
+      # The whole history, to find when each file in core/ last changed
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Each file in core/ is taken from whichever repository changed it last, rather than all of core/ from one of them,
+      # so a change to one file in the server and a later change to another file in the launcher both survive.
+      #  -> the API has no feature branch and follows the launcher's and the server's main, and nothing is copied from it
+      #  -> a file that's only here is left alone: the other repositories' own runs copy it from here
+      #  -> deleting a file from core/ has to be done in every repository by hand, or it would be copied back
+      # If both sides changed the same file, the newer one wins, so the pull request says to check nothing was lost.
+      - name: Copy newer files from the other repositories
+        id: sync
+        env:
+          BRANCH: ${{ matrix.branch }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if ! git rev-parse --verify --quiet "origin/$BRANCH" > /dev/null; then
+            echo "This repository has no $BRANCH branch."
+            exit 0
+          fi
+          git switch "$BRANCH"
+          case "$REPOSITORY" in
+            sc4multiplayer/sc4mp-client) SOURCES="sc4mp-server" ;;
+            sc4multiplayer/sc4mp-server) SOURCES="sc4mp-client" ;;
+            *) SOURCES="sc4mp-client sc4mp-server" ;;
+          esac
+          if [ "$REPOSITORY" = sc4multiplayer/sc4mp-api ] && [ "$BRANCH" != main ]; then
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/sources"
+          for name in $SOURCES; do
+            if git ls-remote --exit-code --heads "https://github.com/sc4multiplayer/$name" "refs/heads/$BRANCH" > /dev/null; then
+              git clone --quiet --filter=blob:none --branch "$BRANCH" "https://github.com/sc4multiplayer/$name" "$RUNNER_TEMP/sources/$name"
+            fi
+          done
+          python3 - "$RUNNER_TEMP/sources" > "$RUNNER_TEMP/copied.txt" <<'EOF'
+          import os, shutil, subprocess, sys
+
+          def core_files(path):
+              names = []
+              for folder, folders, files in os.walk(os.path.join(path, "core")):
+                  folders[:] = [name for name in folders if name != "__pycache__"]
+                  for name in files:
+                      names.append(os.path.relpath(os.path.join(folder, name), path).replace(os.sep, "/"))
+              return names
+
+          def changed_at(path, name):
+              output = subprocess.run(["git", "-C", path, "log", "-1", "--format=%ct", "--", name], capture_output=True, text=True).stdout.strip()
+              return int(output or 0)
+
+          sources = sys.argv[1]
+          names = set(core_files("."))
+          for source in sorted(os.listdir(sources)):
+              names.update(core_files(os.path.join(sources, source)))
+          for name in sorted(names):
+              newest = "."
+              newest_time = -1
+              if os.path.exists(name):
+                  newest_time = changed_at(".", name)
+              for source in sorted(os.listdir(sources)):
+                  path = os.path.join(sources, source)
+                  if not os.path.exists(os.path.join(path, name)):
+                      continue
+                  time = changed_at(path, name)
+                  if time > newest_time:
+                      newest = path
+                      newest_time = time
+              if newest == ".":
+                  continue
+              with open(os.path.join(newest, name), "rb") as file:
+                  data = file.read()
+              if os.path.exists(name):
+                  with open(name, "rb") as file:
+                      if file.read() == data:
+                          continue
+              os.makedirs(os.path.dirname(name), exist_ok=True)
+              shutil.copyfile(os.path.join(newest, name), name)
+              print(f"- `{name}` from {os.path.basename(newest)}")
+          EOF
+          if [ ! -s "$RUNNER_TEMP/copied.txt" ]; then
+            echo "core/ on $BRANCH is up to date."
+            exit 0
+          fi
+          cat "$RUNNER_TEMP/copied.txt"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      # One branch per target branch, pushed again by later runs, so there's only ever one sync pull request for each.
+      # Pull requests opened with the workflow's token don't start the Tests workflow, like the release workflow's
+      - name: Open the pull request
+        if: steps.sync.outputs.changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ matrix.branch }}
+          TITLE: Sync core/
+        run: |
+          git switch -c "core-$BRANCH"
+          git add core
+          git commit -q -m "$TITLE"
+          git push --force origin "core-$BRANCH"
+          BODY=$(printf '%s\n\n%s\n\n%s' \
+            "These files in core/ were changed more recently in another SC4MP repository, so they're copied here to keep core/ the same everywhere:" \
+            "$(cat "$RUNNER_TEMP/copied.txt")" \
+            "Each file comes from the repository that changed it last. Check the diff doesn't undo a change made here that the other repository doesn't have yet. Opened by the Drift workflow.")
+          if [ "$(gh pr list --base "$BRANCH" --head "core-$BRANCH" --state open --json number --jq length)" = "0" ]; then
+            gh pr create --base "$BRANCH" --head "core-$BRANCH" --assignee kegsmr --title "$TITLE" --body "$BODY"
+          else
+            gh pr edit "core-$BRANCH" --body "$BODY"
+          fi
+
+  # Only from main's copy of this file (after a push to main, and the nightly run), since Claude's action only runs from a
+  # workflow file that's the same as main's
+  feature:
+    name: Merge main into feature
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    steps:
+      # The whole history of both branches, to try the merge
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Only when merging main into feature would have conflicts, and nobody has an issue or branch open for it yet.
+      # Without conflicts there's nothing to do: the release workflow's "Merge main into feature" pull request merges as it is
+      - name: Check for conflicts
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TITLE: Merge main into feature
+        run: |
+          if ! git rev-parse --verify --quiet origin/feature > /dev/null || [ "$(git rev-list --count origin/feature..origin/main)" = "0" ]; then
+            echo "feature already has everything that's on main."
+            exit 0
+          fi
+          git switch feature
+          if git -c user.name=check -c user.email=check merge --no-commit --no-ff origin/main > /dev/null; then
+            git merge --abort
+            echo "main merges into feature without conflicts."
+            exit 0
+          fi
+          CONFLICTS=$(git diff --name-only --diff-filter=U)
+          git merge --abort
+          if gh api --paginate "repos/$REPOSITORY/branches" --jq '.[].name' | grep -E -- '-merge-main-into-feature$'; then
+            echo "There's already a branch merging main into feature."
+            exit 0
+          fi
+          ISSUE=$(gh api "repos/$REPOSITORY/issues?state=open&per_page=100" --jq ".[] | select(.pull_request == null and .title == \"$TITLE\") | .number" | head -n 1)
+          if [ -z "$ISSUE" ]; then
+            BODY=$(printf '%s\n\n%s\n\n%s' \
+              "Merging main into feature has conflicts in:" \
+              "$(echo "$CONFLICTS" | sed 's/^/- `/; s/$/`/')" \
+              "They can't be fixed on main, so they need a branch from feature with main merged in. Opened by the Drift workflow, which asks Claude to open that pull request.")
+            ISSUE=$(gh api "repos/$REPOSITORY/issues" -f title="$TITLE" -f body="$BODY" -f 'assignees[]=kegsmr' --jq .number)
+          fi
+          echo "issue=$ISSUE" >> "$GITHUB_OUTPUT"
+
+      # Python 3.8 with Tk and the other repositories, so Claude can run the tests on the merged code, like in claude.yml
+      - uses: actions/setup-python@v5
+        if: steps.merge.outputs.issue
+        with:
+          python-version: "3.8"
+      - name: Install Tk
+        if: steps.merge.outputs.issue
+        run: python -c "import tkinter" || (sudo apt-get update && sudo apt-get install -y libtk8.6 && python -c "import tkinter")
+      - name: Copy the other SC4MP repositories
+        if: steps.merge.outputs.issue
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sc4multiplayer"
+          for name in sc4mp-client sc4mp-server sc4mp-api; do
+            if [ "sc4multiplayer/$name" = "$REPOSITORY" ]; then
+              continue
+            fi
+            git clone --quiet --filter=blob:none "https://github.com/sc4multiplayer/$name" "$RUNNER_TEMP/sc4multiplayer/$name" || echo "Couldn't copy $name."
+          done
+          git -C "$RUNNER_TEMP/sc4multiplayer/sc4mp-server" switch --quiet feature || true
+          echo "SC4MP_SERVER_PATH=$RUNNER_TEMP/sc4multiplayer/sc4mp-server" >> "$GITHUB_ENV"
+
+      - uses: anthropics/claude-code-action@v1
+        if: steps.merge.outputs.issue
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Repository: ${{ github.repository }}
+            Issue: #${{ steps.merge.outputs.issue }}
+
+            Merging main into feature has conflicts (see the issue). Open a pull request into feature with them resolved.
+            First read CLAUDE.md and follow it, the issue, and on both sides of each conflict the commits and pull requests
+            that made it (git log, git blame, gh pr view), so you know what each side meant.
+            Branch from feature as ${{ steps.merge.outputs.issue }}-merge-main-into-feature, push it right away, then merge
+            origin/main into it. Resolve each conflict minimally, keeping feature's behaviour plus main's fixes. If a conflict
+            needs a decision from the maintainer, don't guess: leave the issue a comment saying what needs deciding, and stop
+            without opening the pull request.
+            Python 3.8 is set up: compile everything (python -m compileall -q .) and run the tests (for the launcher,
+            SC4MP_SERVER_PATH points to the server's feature branch), then commit the merge and push.
+            Open the pull request into feature with gh pr create, titled like the branch, with
+            "Closes #${{ steps.merge.outputs.issue }}", each conflict and how you resolved it, and the test output, assigned to
+            kegsmr, with the "needs test: ..." labels CLAUDE.md asks for.
+            End the pull request and every comment with the line "🤖 Generated with [Claude Code](https://claude.com/claude-code)".
+            Never merge or close anything, never push to main or feature, and never change version numbers.
+          # Only what resolving a merge needs, and a cap on how much one run can do, to keep usage down
+          claude_args: |
+            --model opus
+            --max-turns 80
+            --add-dir ${{ runner.temp }}/sc4multiplayer
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(git branch:*),Bash(git switch:*),Bash(git merge:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh api:*),Bash(python:*),Bash(pip install:*)"

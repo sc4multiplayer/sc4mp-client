@@ -46,10 +46,22 @@ jobs:
       GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
 
     steps:
+      # Pull requests opened with the workflow's own token only run their checks once someone approves them (and in a repository
+      # where GitHub Actions may not open pull requests, they can't be opened at all), so they're opened, and their branches
+      # pushed, with a token from the SC4MP GitHub App instead: the SC4MP_APP_ID org variable and SC4MP_APP_PRIVATE_KEY org secret.
+      # Without them, the workflow's own token is used, like before.
+      - uses: actions/create-github-app-token@v2
+        id: app
+        if: vars.SC4MP_APP_ID != ''
+        with:
+          app-id: ${{ vars.SC4MP_APP_ID }}
+          private-key: ${{ secrets.SC4MP_APP_PRIVATE_KEY }}
+
       # All branches with their history, to compare main and feature
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
 
       # The next minor version is the one after main's, since feature is merged into main once it's ready.
       # Only feature's own changes count, since it was split from main (the three dots):
@@ -59,7 +71,7 @@ jobs:
       - name: Open the pull request from feature to main
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: |
           if ! git rev-parse --verify --quiet origin/feature > /dev/null || git diff --quiet origin/main...origin/feature; then
             echo "feature has no changes that main doesn't have."
@@ -81,7 +93,7 @@ jobs:
         if: github.ref_name == 'main'
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: |
           if ! git rev-parse --verify --quiet origin/feature > /dev/null || [ "$(git rev-list --count origin/feature..origin/main)" = "0" ]; then
             echo "feature already has everything that's on main."
@@ -129,7 +141,7 @@ jobs:
       - name: Open the version pull request
         if: steps.version.outputs.next
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           VERSION: ${{ steps.version.outputs.next }}
         run: |
           git switch -c "version-$GITHUB_REF_NAME"
@@ -150,7 +162,7 @@ jobs:
         if: steps.version.outputs.active
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           UPDATE: Update bundled files
         run: |
           git switch "$GITHUB_REF_NAME"

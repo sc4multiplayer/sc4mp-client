@@ -4267,7 +4267,12 @@ class GameMonitor(th.Thread):
 
 			# The config changes when the player switches regions
 			if self.cfg_hashcode is not None and new_cfg_hashcode != self.cfg_hashcode:
-				sync_simcity_4_cfg()
+
+				# Only with "sync_simcity_4_cfg" on, as when joining and when the game closes
+				#  -> with it off, the singleplayer config would be replaced and never put back, since `save_simcity_4_cfg` does nothing then
+				if sc4mp_config["GENERAL"]["sync_simcity_4_cfg"]:
+					sync_simcity_4_cfg()
+
 				new_refresh_region_open = refresh_region_open()
 				if new_refresh_region_open and not self.refresh_region_open:
 					self.refresh()

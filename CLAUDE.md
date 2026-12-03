@@ -6,7 +6,7 @@ This is the SC4MP launcher ("client") of the SimCity 4 Multiplayer Project: the 
 
 - Almost all of the code is in `sc4mpclient.py`. Keep new code there, next to the code it belongs with.
 - CONTRIBUTING.md asks for PEP 8, but the code is indented with tabs and has its own conventions (below): follow the code.
-- `core/` is shared with sc4mp-server and must stay **byte-for-byte the same** in both repositories (`tests/test_core.py` checks it). Change it in both together, in matching PRs.
+- `core/` is shared with sc4mp-server and must stay **byte-for-byte the same** in both repositories (when they differ, the Drift workflow opens a "Sync core/" PR). Change it in both together, in matching PRs.
 - While the game runs, the launcher talks to the SC4MP DLL (sc4mp-dll) over a local TCP connection with one JSON message per line (`GameBridge`). Keep messages backward compatible: older DLLs must keep working, and new message types must be safe for them to ignore.
 - The game monitor, the bridge and the tk UI run on different threads. Protect anything they share, and don't touch tk widgets from other threads.
 - Savegames must never be lost or corrupted: write files to a temporary file and replace the original in one step, and never replace a savegame the game has open.

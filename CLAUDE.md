@@ -40,7 +40,8 @@ about this repository; where it's more specific, it wins.
 
 When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it,
 and if so opens the pull request itself. When someone mentions @claude, the bot works on its own `claude/...` branch and can't open pull
-requests: it posts a link instead, and the person who asked opens the PR from it. That's fine; follow the other steps.
+requests: it posts a link instead, and the person who asked opens the PR from it. That's fine; follow the other steps. When a PR Claude
+made is opened, the bot checks it and may push fixes to its branch, so pull before changing the branch again.
 
 If something isn't clear at any step, don't guess. Ask in a comment on the issue or PR and stop there, without making the change. That
 also goes for agents running unattended (eg. scheduled tasks and the GitHub bot), who can't ask anyone directly.

@@ -1667,6 +1667,22 @@ def format_url(url: str) -> str:
 		return url
 
 
+def open_server_url(server, parent):
+	"""Opens a server's URL in the browser, asking first for servers the player doesn't know they can trust. Used by the server list and the server details window."""
+
+	url = server.server_url
+	if not url:
+		return
+	url = format_url(url)
+
+	# The URL is set by the server owner, so ask first in the same cases as joining a third-party server
+	if not ("Official" in server.categories or "History" in server.categories or sc4mp_config["GENERAL"]["ignore_third_party_server_warnings"]):
+		if not messagebox.askyesno(SC4MP_TITLE, f"Do you wish to proceed to {url}?", icon="warning", parent=parent):
+			return
+
+	webbrowser.open_new_tab(url)
+
+
 def sync_simcity_4_cfg(to_mp=False):
 
 	try:
@@ -8307,7 +8323,7 @@ class ServerListUI(tk.Frame):
 		self.url_label = tk.Label(self.server_info, fg="blue", cursor="hand2")
 		self.url_label.grid(row=1, column=0, columnspan=1, padx=0, pady=5, sticky="nw")
 		self.url_label['text'] = ""
-		self.url_label.bind("<Button-1>", lambda e:self.open_server_url())
+		self.url_label.bind("<Button-1>", lambda e:self.open_selected_server_url())
 
 
 		# Combo box
@@ -8521,21 +8537,12 @@ class ServerListUI(tk.Frame):
 			show_error(f"An error occurred before the server loader thread could start.\n\n{e}")
 
 
-	def open_server_url(self):
+	def open_selected_server_url(self):
 
 		server_id = self.tree.focus()
-		url = self.url_label["text"]
-		if server_id == "" or not url:
+		if server_id == "":
 			return
-		server = self.worker.servers[server_id]
-		url = format_url(url)
-
-		# The URL is set by the server owner, so ask first in the same cases as joining a third-party server
-		if not ("Official" in server.categories or "History" in server.categories or sc4mp_config["GENERAL"]["ignore_third_party_server_warnings"]):
-			if not messagebox.askyesno(SC4MP_TITLE, f"Do you wish to proceed to {url}?", icon="warning"):
-				return
-
-		webbrowser.open_new_tab(url)
+		open_server_url(self.worker.servers[server_id], self)
 
 
 	def destroy(self):
@@ -9324,6 +9331,23 @@ class ServerDetailsUI(tk.Toplevel):
 
 			pass
 
+		# The server's description and URL, shown like in the server list
+		#  -> under the settings, so they keep their place in the tab however long the description is
+		#  -> left out when the server has none, so there's no empty gap
+		#  -> the URL is set by the server owner, so it opens through `open_server_url`, which asks first for servers the player doesn't know
+		if self.server.server_description:
+			description_label = ttk.Label(inner_frame, text=self.server.server_description, wraplength=330)
+			description_label.grid(row=11, column=0, columnspan=3, sticky="w", padx=10, pady=0)
+
+		if self.server.server_url:
+			url_label = tk.Label(inner_frame, text=self.server.server_url, fg="blue", cursor="hand2")
+			url_label.grid(row=12, column=0, columnspan=3, sticky="w", padx=10, pady=5)
+			url_label.bind("<Button-1>", lambda e:open_server_url(self.server, self))
+
+		# The tab grows to fit a description that's too long for it, or the end of it and the URL would be cut off
+		inner_frame.update_idletasks()
+		canvas.configure(height=max(341, inner_frame.winfo_reqheight()))
+
 		self.notebook.add(self.info_frame, text="Info")
 
 
@@ -9465,7 +9489,7 @@ class ServerDetailsUI(tk.Toplevel):
 			inner_frame = self.notebook.nametowidget(self.notebook.select())
 			if type(inner_frame) is tk.Frame:
 				notebook_width = 370
-				notebook_height = 361
+				notebook_height = inner_frame.winfo_reqheight()	# 361, unless the Info tab grew to fit the server's description
 			else:
 				notebook_width = inner_frame.winfo_width()
 				notebook_height = inner_frame.winfo_height()

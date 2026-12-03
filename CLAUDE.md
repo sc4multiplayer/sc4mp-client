@@ -29,7 +29,8 @@ about this repository; where it's more specific, it wins.
 3. **Pick the branch.** Branch from `main`, and name the branch `<issue number>-<short-slug>` (eg. `451-refresh-in-game`). If a branch for
    the issue already exists, use it instead of starting another. Long-running branches (eg. `feature` in the launcher and server) get
    `main` merged into them separately, so don't open a copy of a bug fix against them. The exception is a bug that only exists in that
-   branch's code: branch from it and open the PR into it.
+   branch's code: branch from it and open the PR into it. If you opened the issue yourself, push the branch right away, before making
+   the change: the GitHub bot starts on new issues that have no branch 10 minutes after they're opened.
 4. **Make the change** (see "Changes" and "Code style" below).
 5. **Test it** (see "Testing" below).
 6. **Open the pull request**, titled like the branch, with "Closes #<issue>" and how it was tested in the description. One pull request
@@ -37,9 +38,9 @@ about this repository; where it's more specific, it wins.
    they run on their own (eg. scheduled tasks).
 7. **Answer reviews** on the same branch: make the changes asked for, and reply to each comment saying what changed, or answering it.
 
-When an org member opens an issue, the GitHub bot decides whether it can do it, and if so opens the pull request itself. When someone
-mentions @claude, the bot works on its own `claude/...` branch and can't open pull requests: it posts a link instead, and the person who
-asked opens the PR from it. That's fine; follow the other steps.
+When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it,
+and if so opens the pull request itself. When someone mentions @claude, the bot works on its own `claude/...` branch and can't open pull
+requests: it posts a link instead, and the person who asked opens the PR from it. That's fine; follow the other steps.
 
 If something isn't clear at any step, don't guess. Ask in a comment on the issue or PR and stop there, without making the change. That
 also goes for agents running unattended (eg. scheduled tasks and the GitHub bot), who can't ask anyone directly.

@@ -19,7 +19,7 @@ class DBPF:
 
 	def __init__(self, filename, offset=0, error_callback=None, require_identifier=True):
 		"""
-		Opens `filename` and reads its header and index. `error_callback(text)` is told about subfiles that can't be read, instead of
+		Opens `filename` and reads its header and index. `error_callback(text)`, if given, is told about subfiles that can't be read, instead of
 		raising, since a city with one broken subfile can still be used. `offset` is where the DBPF data starts in the file.
 		"""
 
@@ -178,7 +178,8 @@ class DBPF:
 
 		except Exception:
 
-			self.show_error(f"An error occurred while decompressing \"{self.filename}\" with {length} bytes remaining.")
+			if self.show_error is not None:
+				self.show_error(f"An error occurred while decompressing \"{self.filename}\" with {length} bytes remaining.")
 
 		if len(answer) > self.MAX_DECOMPRESSED_SIZE:
 			raise ValueError(f"\"{self.filename}\" decompresses to more than {self.MAX_DECOMPRESSED_SIZE} bytes.")
@@ -546,7 +547,8 @@ class SC4Savegame(DBPF):
 
 		except Exception:
 
-			self.show_error(f"An error occurred while parsing the region view subfile (v{self.SC4ReadRegionalCity['majorVersion']}.{self.SC4ReadRegionalCity['minorVersion']}) of \"{self.filename}\".")
+			if self.show_error is not None:
+				self.show_error(f"An error occurred while parsing the region view subfile (v{self.SC4ReadRegionalCity['majorVersion']}.{self.SC4ReadRegionalCity['minorVersion']}) of \"{self.filename}\".")
 
 		# So callers can use these without checking whether they were read
 		self.SC4ReadRegionalCity.setdefault("mayorRating", 0)

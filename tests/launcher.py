@@ -104,12 +104,15 @@ class FakeDLL:
 		self.socket.sendall((json.dumps(message) + "\n").encode())
 
 
-	def wait_for(self, message_type, timeout=30, text_start=None, **values):
-		"""Returns the first message of a type from the launcher (with the given values, and a `text` starting with `text_start` if given), waiting for it if it wasn't received yet. Returns `None` if it doesn't arrive in time."""
+	def wait_for(self, message_type, timeout=30, text_start=None, since=0, **values):
+		"""Returns the first message of a type from the launcher (with the given values, and a `text` starting with `text_start` if given), waiting for it if it wasn't received yet. Returns `None` if it doesn't arrive in time.
+
+		Only the messages after the first `since` are looked at, so a test can wait for one that comes after something it did (eg. `since=len(dll.messages)`), when an earlier test got the same message.
+		"""
 
 		def find():
 			with self.lock:
-				messages = list(self.messages)
+				messages = self.messages[since:]
 			for message in messages:
 				if message.get("type") != message_type:
 					continue

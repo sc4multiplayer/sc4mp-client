@@ -6,10 +6,18 @@ from threading import Lock, Condition
 
 
 class GameEvent:
-	"""The in-game events a launcher can tell the server about, in the player's own cities (it hears them from the SC4MP DLL), which the server sends on to the other players right away, so their SC4MP DLL can tell them in game. By type: what happened, for the server's log ("Ann's nuclear power plant exploded in Alpha"), and how long a player waits between two of them, so a buggy or modified launcher can't flood everyone's games."""
+	"""The in-game events a launcher can tell the server about, in the player's own cities (it hears them from the SC4MP DLL), which the server sends on to the other players right away, so their SC4MP DLL can tell them in game. By type: what happened, for the server's log (with the mayor's `name` and the `city`), and how long a player waits between two of them, so a buggy or modified launcher can't flood everyone's games."""
 
 	TYPES = {
-		'nuclear_meltdown': {'text': "nuclear power plant exploded in", 'interval': 10 * 60},
+		'nuclear_meltdown': {'text': "{name}'s nuclear power plant exploded in {city}", 'interval': 10 * 60},
+		'disaster_fire': {'text': "{name}'s city {city} caught fire", 'interval': 10 * 60},
+		'disaster_tornado': {'text': "{name}'s city {city} was hit by a tornado", 'interval': 10 * 60},
+		'disaster_earthquake': {'text': "{name}'s city {city} was hit by an earthquake", 'interval': 10 * 60},
+		'disaster_volcano': {'text': "{name}'s city {city} was hit by a volcano", 'interval': 10 * 60},
+		'disaster_meteor': {'text': "{name}'s city {city} was hit by a meteor", 'interval': 10 * 60},
+		'disaster_ufo': {'text': "{name}'s city {city} was attacked by a UFO", 'interval': 10 * 60},
+		'disaster_robot': {'text': "{name}'s city {city} was attacked by a giant robot", 'interval': 10 * 60},
+		'disaster_riot': {'text': "{name}'s city {city} had a riot", 'interval': 10 * 60},
 	}
 
 

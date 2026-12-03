@@ -3776,11 +3776,11 @@ class GameMonitor(th.Thread):
 		# everything the server has, so whatever is missing from the push (eg. a deal) was removed by the mayor on purpose.
 		# If it's an older copy, the server keeps what the neighbours changed since, so nothing they did is lost.
 		#
-		# - loaded: the md5 of the copy the game has of each city, by `get_city_key`. It's the savegame the game loaded,
+		#  -> loaded: the md5 of the copy the game has of each city, by `get_city_key`. It's the savegame the game loaded,
 		#   or the one the player last pushed, or the server's copy once the game confirmed it has it (see below).
-		# - synced: the md5 of the server's copy of the open city, after a neighbour changed it,
+		#  -> synced: the md5 of the server's copy of the open city, after a neighbour changed it,
 		#   until the SC4MP DLL confirms the game has those changes too. Then it becomes the loaded one.
-		# - save base: the loaded ones when the game started saving, which the push of that save starts from,
+		#  -> save base: the loaded ones when the game started saving, which the push of that save starts from,
 		#   since a confirmation can come while the push is under way.
 		self.loaded_hashcodes = {}
 		self.open_city_key = None	# the key (see `get_city_key`) of the city open in game

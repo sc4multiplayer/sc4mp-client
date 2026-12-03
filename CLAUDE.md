@@ -123,20 +123,18 @@ Python (the launcher, server, API and invites):
   visible. Anything visible also needs checking on Windows (and Windows 7 where it matters).
 - **Say what you couldn't test.** If you can't run the tests, build, or check something on Windows or in game (eg. you're the GitHub bot
   or a cloud session), say so in the PR and list what still needs checking by hand. Never claim a test you didn't run.
-- **Label what testing a PR needs.** When you open one, add a `needs test: <kind>` label for each kind of test it needs, so anyone can see
-  what's left:
-  - `automated`: the repository's tests, for any change to the launcher's or the server's code.
-  - `build`: the DLL's Build workflow, for any change to the DLL, or `docker build` in the Docker repositories.
+- **Label what testing a PR needs from a person.** CI (eg. the Tests workflow, and the DLL's Build) shows as checks on the PR, so it has
+  no labels. When you open a PR, add a `needs test: <kind>` label for each test someone still has to do, so anyone can see what's left:
+  - `build`: `docker build` in the Docker repositories, which have no CI.
   - `by hand`: running it and checking by hand, eg. a server change (a Linux box is fine), the API, the invites, the website in a
     browser at desktop and phone widths, or a workflow.
   - `Windows`: anything that touches the launcher's UI (its windows, tabs, buttons, dialogs or the server list). kegsmr tests these.
   - `in game`: anything that affects gameplay, eg. the game monitor, the bridge and the chat, saving and pushing cities, neighbour
     connections and deals, plugins, and any change to the DLL.
   - `Windows 7`: anything that could stop it working on Windows 7, eg. the installer, or new Windows functions in the DLL.
-  A change can need several (eg. a launcher change to the chat gets `automated` and `in game`). A change to documentation only needs
-  none. When a test is done and passes, swap its label for `tested: <kind>` (the GitHub bot does this for `automated`, and for `build`
-  in the DLL, when CI finishes). If one fails, add `tested: failed` and say in a comment what failed. Only add a `tested:` label for a
-  test you ran.
+  A change can need several (eg. a change to the chat panel's window gets `Windows` and `in game`). A change to documentation only
+  needs none. When a test is done and passes, swap its label for `tested: <kind>`. If one fails, add `tested: failed` and say in a
+  comment what failed. Only add a `tested:` label for a test you ran.
 - **Only add an automated test that would catch a real bug.** Check it fails without your change and passes with it, and say so in the
   PR. Test behaviour that matters to players and hosts (savegames, syncing, the protocol, safety checks) through the real code, eg. a real
   server and real files, rather than mocking the thing being tested.

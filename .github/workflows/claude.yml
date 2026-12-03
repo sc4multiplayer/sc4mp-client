@@ -11,7 +11,6 @@
 #   about, and says in a comment what it checked, changed and left for a person.
 # - "tests": when the Tests workflow (or the DLL's Build) fails on a pull request Claude made, Claude finds out why and pushes a
 #   fix (twice at most).
-# - "labels" isn't Claude: it swaps a pull request's "needs test: automated/build" label for "tested: ..." when CI passes, and back.
 # All of them run on the org's CLAUDE_CODE_OAUTH_TOKEN secret, made with `claude setup-token`, so runs count against that Claude subscription.
 # They all use Opus (`--model opus`, which follows the newest Opus) rather than the action's default, since they write and check code.
 
@@ -381,54 +380,6 @@ jobs:
             --max-turns 60
             --add-dir ${{ runner.temp }}/sc4multiplayer
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(gh issue view:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh run view:*),Bash(gh api:*),Bash(python:*),Bash(pip install:*),Bash(curl:*)"
-
-  labels:
-    # Not Claude: keeps the test labels in step with CI. When the Tests workflow (or the DLL's Build) finishes on a pull request's
-    # newest push, "needs test: automated" (or "build") becomes "tested: ..." if it passed, and goes back if a later push fails, so
-    # the label always says whether the newest code passed. Pull requests without either label are left alone.
-    if: |
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      issues: write
-      pull-requests: read
-    steps:
-      - name: Swap the label
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          PULL_REQUEST: ${{ github.event.workflow_run.pull_requests[0].number }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          WORKFLOW: ${{ github.event.workflow_run.name }}
-          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-        run: |
-          if [ -z "$PULL_REQUEST" ] || [ "$(gh api "repos/$REPOSITORY/pulls/$PULL_REQUEST" --jq .head.sha)" != "$HEAD_SHA" ]; then
-            echo "The run isn't for a pull request's newest push."
-            exit 0
-          fi
-          if [ "$WORKFLOW" = Build ]; then
-            KIND=build
-          else
-            KIND=automated
-          fi
-          if [ "$CONCLUSION" = success ]; then
-            OLD="needs test: $KIND"
-            NEW="tested: $KIND"
-          else
-            OLD="tested: $KIND"
-            NEW="needs test: $KIND"
-          fi
-          if ! gh api "repos/$REPOSITORY/issues/$PULL_REQUEST/labels" --jq '.[].name' | grep -qxF "$OLD"; then
-            echo "Pull request #$PULL_REQUEST doesn't have the \"$OLD\" label."
-            exit 0
-          fi
-          gh api -X DELETE "repos/$REPOSITORY/issues/$PULL_REQUEST/labels/$(jq -rn --arg label "$OLD" '$label | @uri')" --silent
-          gh api "repos/$REPOSITORY/issues/$PULL_REQUEST/labels" -f "labels[]=$NEW" --silent
-          echo "Pull request #$PULL_REQUEST: \"$OLD\" -> \"$NEW\""
 
   review:
     # A review by an org member (not a bot) on a pull request Claude made, without @claude, since the job above answers those.

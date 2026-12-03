@@ -889,12 +889,13 @@ def start_sc4(bridge_port=None):
 
 	# Check if SC4 is already running
 	#  -> unless more than one launcher is allowed
-	try:
-		if not sc4mp_allow_multiple and process_exists("simcity 4.exe"):
-			show_error("SimCity 4 is already running!")
-			return
-	except Exception as e:
-		show_error(e, no_ui=True)
+	if not sc4mp_allow_multiple:
+		try:
+			if process_exists("simcity 4.exe"):
+				show_error("SimCity 4 is already running!")
+				return
+		except Exception as e:
+			show_error(e, no_ui=True)
 
 	# Get path to SC4 using a list of possible paths
 	path = get_sc4_path()

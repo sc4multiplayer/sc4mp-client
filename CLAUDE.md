@@ -33,9 +33,10 @@ about this repository; where it's more specific, it wins.
    the change: the GitHub bot starts on new issues that have no branch 10 minutes after they're opened.
 4. **Make the change** (see "Changes" and "Code style" below).
 5. **Test it** (see "Testing" below).
-6. **Open the pull request**, titled like the branch, with "Closes #<issue>" and how it was tested in the description. One pull request
-   per change. Agents assign their issues and pull requests to the person they're working for, or to the maintainer (kegsmr) when
-   they run on their own (eg. scheduled tasks).
+6. **Open the pull request**, titled exactly like the branch: the issue number, then a short slug in lowercase kebab case (eg.
+   `451-refresh-in-game`), never a sentence. Only pull requests that workflows open (eg. "Update bundled files") are titled otherwise.
+   Put "Closes #<issue>" and how it was tested in the description. One pull request per change. Agents assign their issues and pull
+   requests to the person they're working for, or to the maintainer (kegsmr) when they run on their own (eg. scheduled tasks).
 7. **Answer reviews** on the same branch: make the changes asked for, and reply to each comment saying what changed, or answering it.
 
 When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it, and

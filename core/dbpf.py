@@ -102,9 +102,10 @@ class DBPF:
 		SC4 compresses subfiles with QFS (RefPack): a series of control characters, each followed by some bytes to copy as they are
 		("plain"), and saying how many bytes to copy from what's already been decompressed, and from how far back.
 
-		`length` is the subfile's size from the index, which includes the 9 header bytes, so this reads a few bytes past the end of the
-		subfile. Hashes of decompressed subfiles that the server stores (eg. `date_subfile_hashes`) and the launcher compares were made
-		this way, so it stays like this: `get_SC4ReadRegionalCity` and `write_subfile` take the extra bytes into account.
+		The data ends with a control character of 252 or more, so it stops there instead of reading into what follows the subfile (eg. the
+		next subfile), and returns exactly the decompressed size the subfile's header gives. `length` is the subfile's size from the
+		index, which includes the 9 header bytes, so a subfile without that control character is read a few bytes past its end.
+		Older versions always read on to `length`, so hashes they stored (eg. the server's `date_subfile_hashes`) have those extra bytes.
 		"""
 
 		answer = bytearray()	# a bytearray, since adding to bytes copies them each time
@@ -173,7 +174,7 @@ class DBPF:
 					try:
 						answer.append(answer[fromoffset + index])
 					except IndexError:
-						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see above). What was decompressed until then is the whole subfile.
+						# A copy from before the start of the data, which only happens in broken data. What was decompressed until then is kept.
 						return io.BytesIO(answer)
 
 				# A control char of 252 or more ends the data, so what's after it (eg. the next subfile) isn't read
@@ -351,7 +352,7 @@ class DBPF:
 		if not found:
 			raise ValueError(f"The directory of \"{self.filename}\" doesn't have the subfile.")
 
-		# The decompression reads a few bytes past a subfile, so the subfile at the end of the file is moved to the new end, where it's followed by nothing again
+		# A subfile without the control character that ends its data is decompressed a few bytes past its end (see `decompress`), so the subfile at the end of the file is moved to the new end, where it's followed by nothing again
 		last_entry = None
 		for entry in self.indexData:
 			if entry is not subfile_entry and entry is not directory_entry and entry['filesize'] > 0 and entry['offset'] + entry['filesize'] == len(original):
@@ -485,7 +486,7 @@ class SC4Savegame(DBPF):
 			if version == (1, 13):
 				try:
 
-					# The data as it is, without what the decompression read past the subfile, for `write_SC4ReadRegionalCity`
+					# The data as it is, cut to the size the subfile's header gives, for `write_SC4ReadRegionalCity`
 					self.region_view_data = data.getvalue()[:self.get_subfile_header("ca027edb")[2]]
 
 					# City description and so on

@@ -54,6 +54,13 @@ class EventChannel:
 			self.push('user_leave', {**context, 'user_id': user_id}, exclude=[user_id])
 
 
+	def subscribed(self, user_id: str) -> bool:
+		"""Whether the user has a subscription, eg. so what's kept about a player only while they're connected can be dropped once they've left."""
+
+		with self._lock:
+			return user_id in self._users.values()
+
+
 	def push(self, event_type: str, event_context: dict, exclude=None):
 
 		event = {

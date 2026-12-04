@@ -176,6 +176,10 @@ class DBPF:
 						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see above). What was decompressed until then is the whole subfile.
 						return io.BytesIO(answer)
 
+				# A control char of 252 or more ends the data, so what's after it (eg. the next subfile) isn't read
+				if cc >= 252:
+					break
+
 		except Exception:
 
 			if self.show_error is not None:

@@ -430,14 +430,20 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open.
 	"""
 
+	# Reading a subfile also reads a few bytes past its end (see `SC4Savegame.decompress`),
+	# so only as many bytes as its header says it has are kept.
+	def read_subfile(savegame, type_id):
+		return savegame.decompress_subfile(type_id).getvalue()[:savegame.get_subfile_header(type_id)[2]]
+
 	# Reading a savegame prints a line, which would clutter the tests' output
 	with contextlib.redirect_stdout(io.StringIO()):
 		with SC4Savegame(str(template), error_callback=None) as savegame:
-			region_view = savegame.decompress_subfile(REGION_VIEW_SUBFILE).read()
-			date_subfile = bytearray(savegame.decompress_subfile(DATE_SUBFILE).read())
-			budget = savegame.decompress_subfile(BUDGET_SUBFILE).read()
+			region_view = read_subfile(savegame, REGION_VIEW_SUBFILE)
+			date_subfile = bytearray(read_subfile(savegame, DATE_SUBFILE))
+			budget = read_subfile(savegame, BUDGET_SUBFILE)
 
 	region_view = edit_region_view(region_view, x, y, mode, city, mayor)
+	# The day number is the last 4 bytes, where the game keeps it
 	if date is not None:
 		struct.pack_into("<L", date_subfile, len(date_subfile) - 4, date)
 
@@ -452,9 +458,13 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 	body = b""
 	index = b""
 	for type_id, data in subfiles:
-		data = store_uncompressed(data)
-		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(data))
-		body += bytes(9) + data	# each subfile starts with 9 bytes the parser skips
+		stored = store_uncompressed(data)
+		# Each subfile starts with a 9-byte header: its size, the compression ID and its size once decompressed.
+		# Like in the game's savegames, the size in the index counts the header too,
+		# so reading a subfile reads a few bytes past its end, as it does with real savegames.
+		stored = struct.pack("<L", len(stored) + 9) + b"\x10\xfb" + len(data).to_bytes(3, "big") + stored
+		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(stored))
+		body += stored
 
 	header = b"DBPF" + struct.pack("<LL", 1, 0) + bytes(12)	# identifier, version, reserved
 	header += struct.pack("<LL", 0, 0)	# dates created and modified

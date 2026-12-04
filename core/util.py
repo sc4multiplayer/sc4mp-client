@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import time
+import ssl
 import threading as th
 import urllib.request
 import urllib.error
@@ -28,6 +29,12 @@ try:
 	import requests
 except ImportError:
 	pass
+
+try:
+	import certifi
+	sc4mp_has_certifi = True
+except ImportError:
+	sc4mp_has_certifi = False
 
 
 #TODO add MacOS compatibility
@@ -473,6 +480,15 @@ def get_public_ip_address(timeout=10):
 		return None
 	
 
+def open_url(url, timeout=10):
+	"""Opens a web address, eg. GitHub's API. Trusts certifi's list of certificates as well as the PC's when certifi is installed, since Windows only has the root certificates something on the PC has needed before, and GitHub's can be missing (Python never makes Windows download them). The PC's list is kept too, eg. for antivirus programs that check HTTPS traffic with their own certificate."""
+
+	context = ssl.create_default_context()
+	if sc4mp_has_certifi:
+		context.load_verify_locations(cafile=certifi.where())
+	return urllib.request.urlopen(url, timeout=timeout, context=context)
+
+
 def has_powershell():
 	"""Checks if PowerShell is available."""
 
@@ -519,6 +535,13 @@ def publish_release(repo, token, version, target="main", name="", body="",
 
 	if release:
 		if release["draft"]:
+			# The new draft keeps the title and the notes written in the old one
+			#  -> the release workflow drafts the release again after each push, and would erase them every time
+			#  -> but not when it was drafted as the other kind of release (eg. a preview from feature, now
+			#     drafted as a patch from main), whose title and notes wouldn't fit
+			if release["prerelease"] == prerelease:
+				name = release["name"]
+				body = release["body"] or ""
 			# Delete draft release
 			print(f"Deleting existing draft release {tag}...")
 			delete_url = f"https://api.github.com/repos/{repo}/releases/{release['id']}"

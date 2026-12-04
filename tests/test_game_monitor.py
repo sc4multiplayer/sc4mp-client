@@ -352,5 +352,187 @@ class OtherMayorsCityTest(launcher.LauncherTestCase):
 		self.save_other_mayors_city("dave", 12, 12, city="Davetown", mayor="Dave", date=3)
 
 
+class PlayerStatusTest(launcher.LauncherTestCase):
+	"""What players are doing: the server is sent the player's status (their mayor name and the city they have open), and the SC4MP DLL is told which cities the other players have open."""
+
+	server_config = {
+		"CHAT": {
+			"status_interval": 0,	# so the tests can change the player's status several times in a row
+		},
+	}
+
+
+	@classmethod
+	def setUpClass(cls):
+
+		super().setUpClass()
+
+		# The server the tests run with may be older than this feature (eg. CI uses the server's `main`)
+		if not cls.server.info.get("player_status"):
+			raise unittest.SkipTest("The server doesn't keep the players' statuses.")
+
+		cls.joined_server = cls.join()
+		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
+
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.addClassCleanup(cls.dll.close)
+
+
+	def open_city(self, x, y):
+		"""Opens a city in game, and returns once the game monitor has sent it to the server."""
+
+		self.dll.send(type="city_loaded", name="Openville", path=str(launcher.local_savegame_path(x, y)))
+		self.assertTrue(harness.wait_for(lambda: (self.game_monitor.sent_player_status or {}).get("coords") == [x, y], timeout=30), "The game monitor didn't send the open city.")
+
+
+	def status_requests(self):
+		"""Returns the lines of the server's log about `Status` requests."""
+
+		return [line for line in self.server.log().splitlines() if line.endswith(" - Status")]
+
+
+	def watch(self, user_id):
+		"""Returns a player listening for the server's events, who joins now and so gets everyone's status."""
+
+		watcher = self.server.subscribe(user_id)
+		self.addCleanup(watcher.close)
+		return watcher
+
+
+	def playing_in_dll(self):
+		"""Returns the tiles the DLL was last told other players have open, as (region, x, y, mayor, idle)."""
+
+		with self.dll.lock:
+			messages = list(self.dll.messages)
+
+		playing = None
+		for message in messages:
+			if message.get("type") == "playing_reset":
+				playing = []
+			elif message.get("type") == "playing" and playing is not None:
+				playing.append((message["region"], message["x"], message["y"], message["mayor"], message["idle"]))
+		return playing
+
+
+	def test_open_city_is_shared(self):
+		"""Guards against the other players not being told which city the player opened, or still being shown it after the player closed it."""
+
+		user_id = harness.hash_user_id(self.joined_server.user_id)
+
+		self.open_city(4, 4)
+		watcher = self.watch("open-watcher")
+		watcher.wait_for("status", user_id=user_id, region=harness.DEFAULT_REGION, coords=[4, 4])
+
+		self.dll.send(type="city_exited", name="Openville")
+		watcher.wait_for("status", timeout=30, user_id=user_id, region=harness.DEFAULT_REGION, coords=None)
+
+
+	def test_ping_is_shown_with_status(self):
+		"""Guards against the ping shown in the game monitor (and the "Disconnected" warning) no longer working once the status is sent instead of pings."""
+
+		requests = len(self.status_requests())
+		self.game_monitor.ping = None	# so it's only shown again from the status
+
+		self.open_city(12, 12)
+		self.dll.send(type="city_exited", name="Openville")
+
+		self.assertTrue(harness.wait_for(lambda: self.game_monitor.ping is not None), "The game monitor didn't show the ping.")
+		self.assertGreater(len(self.status_requests()), requests)
+		self.assertFalse(self.game_monitor.disconnected)
+
+
+	def test_other_players_cities_reach_the_dll(self):
+		"""Guards against the DLL not being told which cities the other players have open, or still being told one after that player left."""
+
+		carol = self.server.subscribe("carol")
+		self.server.status("carol", mayor="Carol", region=harness.DEFAULT_REGION, coords=[8, 8])
+
+		self.assertTrue(harness.wait_for(lambda: self.playing_in_dll() == [(harness.DEFAULT_REGION, 8, 8, "Carol", False)], timeout=30), self.dll.messages)
+
+		# Carol's game closes, so her connection to the server ends
+		carol.close()
+
+		self.assertTrue(harness.wait_for(lambda: self.playing_in_dll() == [], timeout=30), self.dll.messages)
+
+
+class PlayerStatusNotSharedTest(launcher.LauncherTestCase):
+	"""The open city isn't shared when the player turned it off, and no status is sent to servers that don't know the request."""
+
+
+	@classmethod
+	def setUpClass(cls):
+
+		super().setUpClass()
+
+		cls.joined_server = cls.join()
+		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
+
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.addClassCleanup(cls.dll.close)
+
+
+	def open_city(self, x, y):
+		"""Opens a city in game, and returns once the game monitor has had time to send it. It's closed again when the test ends, before what the test changed is put back."""
+
+		self.assertTrue(harness.wait_for(self.game_monitor.event_listener.connected), "The event listener didn't subscribe.")
+
+		self.dll.send(type="city_loaded", name="Hiddenville", path=str(launcher.local_savegame_path(x, y)))
+		self.assertTrue(harness.wait_for(self.game_monitor.get_open_tile), "The game monitor didn't note the open city.")
+		self.addCleanup(self.close_city)
+
+		# The game monitor checks every second or so
+		time.sleep(3)
+
+
+	def close_city(self):
+
+		self.dll.send(type="city_exited", name="Hiddenville")
+		self.assertTrue(harness.wait_for(lambda: self.game_monitor.get_open_tile() is None), "The game monitor didn't note the closed city.")
+
+
+	def status_requests(self):
+		"""Returns the lines of the server's log about `Status` requests."""
+
+		return [line for line in self.server.log().splitlines() if line.endswith(" - Status")]
+
+
+	def test_city_not_shared_when_turned_off(self):
+		"""Guards against the other players being told which city the player has open when they turned it off in the settings."""
+
+		if not self.server.info.get("player_status"):
+			self.skipTest("The server doesn't keep the players' statuses.")
+
+		self.launcher.sc4mp_config["GENERAL"]["share_status"] = False
+		self.addCleanup(self.launcher.sc4mp_config["GENERAL"].__setitem__, "share_status", True)
+
+		self.open_city(4, 4)
+
+		# A player who joins now gets everyone's status, followed by a chat message they send after joining
+		watcher = self.server.subscribe("hidden-watcher")
+		self.addCleanup(watcher.close)
+		self.server.chat("hidden-watcher", "joined")
+		watcher.wait_for("chat", message="joined")
+
+		# The player's status still has their name, but not the region or city
+		user_id = harness.hash_user_id(self.joined_server.user_id)
+		statuses = [event for event in watcher.events if event.get("event") == "status" and event.get("user_id") == user_id]
+		self.assertTrue(statuses, watcher.events)
+		self.assertEqual([status for status in statuses if "region" in status or "coords" in status], [])
+
+
+	def test_not_sent_to_older_servers(self):
+		"""Guards against the launcher sending the request to servers that don't know it, which close the connection and log an error each time."""
+
+		# As an older server's info, which doesn't have `player_status`
+		self.joined_server.player_status = False
+		self.addCleanup(setattr, self.joined_server, "player_status", self.server.info.get("player_status", False))
+
+		requests = self.status_requests()
+		self.open_city(8, 8)
+
+		self.assertEqual(self.status_requests(), requests)
+		self.assertIsNotNone(self.game_monitor.ping)
+
+
 if __name__ == "__main__":
 	unittest.main()

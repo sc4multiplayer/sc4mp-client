@@ -316,6 +316,13 @@ class ServerProcess:
 			s.chat(message)
 
 
+	def status(self, user_id, password=None, **status):
+		"""Tells the server what a player is doing now, like the launcher does when it changes (eg. `mayor`, and `region` and `coords` for the open city)."""
+
+		with self.connect(user_id, password) as s:
+			s.status(**status)
+
+
 	def subscribe(self, user_id, password=None):
 
 		return Subscription(self, user_id, password)

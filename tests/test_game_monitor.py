@@ -385,12 +385,6 @@ class PlayerStatusTest(launcher.LauncherTestCase):
 		self.assertTrue(harness.wait_for(lambda: (self.game_monitor.sent_player_status or {}).get("coords") == [x, y], timeout=30), "The game monitor didn't send the open city.")
 
 
-	def status_requests(self):
-		"""Returns the lines of the server's log about `Status` requests."""
-
-		return [line for line in self.server.log().splitlines() if line.endswith(" - Status")]
-
-
 	def watch(self, user_id):
 		"""Returns a player listening for the server's events, who joins now and so gets everyone's status."""
 
@@ -430,14 +424,14 @@ class PlayerStatusTest(launcher.LauncherTestCase):
 	def test_ping_is_shown_with_status(self):
 		"""Guards against the ping shown in the game monitor (and the "Disconnected" warning) no longer working once the status is sent instead of pings."""
 
-		requests = len(self.status_requests())
+		requests = len(self.server.requests("Status"))
 		self.game_monitor.ping = None	# so it's only shown again from the status
 
 		self.open_city(12, 12)
 		self.dll.send(type="city_exited", name="Openville")
 
 		self.assertTrue(harness.wait_for(lambda: self.game_monitor.ping is not None), "The game monitor didn't show the ping.")
-		self.assertGreater(len(self.status_requests()), requests)
+		self.assertGreater(len(self.server.requests("Status")), requests)
 		self.assertFalse(self.game_monitor.disconnected)
 
 
@@ -490,12 +484,6 @@ class PlayerStatusNotSharedTest(launcher.LauncherTestCase):
 		self.assertTrue(harness.wait_for(lambda: self.game_monitor.get_open_tile() is None), "The game monitor didn't note the closed city.")
 
 
-	def status_requests(self):
-		"""Returns the lines of the server's log about `Status` requests."""
-
-		return [line for line in self.server.log().splitlines() if line.endswith(" - Status")]
-
-
 	def test_city_not_shared_when_turned_off(self):
 		"""Guards against the other players being told which city the player has open when they turned it off in the settings."""
 
@@ -527,10 +515,10 @@ class PlayerStatusNotSharedTest(launcher.LauncherTestCase):
 		self.joined_server.player_status = False
 		self.addCleanup(setattr, self.joined_server, "player_status", self.server.info.get("player_status", False))
 
-		requests = self.status_requests()
+		requests = self.server.requests("Status")
 		self.open_city(8, 8)
 
-		self.assertEqual(self.status_requests(), requests)
+		self.assertEqual(self.server.requests("Status"), requests)
 		self.assertIsNotNone(self.game_monitor.ping)
 
 

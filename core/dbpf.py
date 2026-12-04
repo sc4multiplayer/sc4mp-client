@@ -12,8 +12,8 @@ class DBPF:
 
 
 	MAX_DECOMPRESSED_SIZE = 4_000_000	# bytes. The subfiles read here are a few KB, so more means the file is broken or malicious
-	MAX_COMPRESSED_SIZE = 10_000_000	# bytes. The compressed subfiles read here are under 1 KB, so this is far above any real save. Every byte takes a loop to decompress
-	MAX_INDEX_COUNT = 100_000	# Savegames have a few hundred subfiles, so this is far above any real save. Every one takes a dictionary
+	MAX_COMPRESSED_SIZE = 50_000_000	# bytes. The largest real savegame seen is 45 MB and the largest real compressed subfile 6.2 MB (both on the megaregion), so no real subfile comes near this. Every byte takes a loop to decompress, so this also bounds how long a broken or crafted subfile can take
+	MAX_INDEX_COUNT = 100_000	# The most subfiles seen in a real savegame is 168 (on the megaregion), so this is far above any real save. Every one takes a dictionary
 
 	# A compressed subfile starts with its compressed size (4 bytes), the compression ID 0xFB10 (2 bytes) and its decompressed size (3 bytes), before the compressed data
 	NONSENSE_BYTE_OFFSET = 9
@@ -124,7 +124,7 @@ class DBPF:
 
 		answer = bytearray()	# a bytearray, since adding to bytes copies them each time
 
-		# Only read what's left of the file, and not more than the subfiles read here can have
+		# Only read what's left of the file, and not more than a real compressed subfile could have
 		length = min(length, self.file_size - self.file.tell())
 		if length > self.MAX_COMPRESSED_SIZE:
 			raise ValueError(f"\"{self.filename}\" has a compressed subfile of more than {self.MAX_COMPRESSED_SIZE} bytes.")

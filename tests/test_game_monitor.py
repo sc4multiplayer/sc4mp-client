@@ -274,5 +274,83 @@ class ClaimLimitTest(launcher.LauncherTestCase):
 		self.assertIsNone(self.dll.wait_for("autosave", path=str(new_path), timeout=1), self.dll.messages)
 
 
+class OtherMayorsCityTest(launcher.LauncherTestCase):
+	"""Cities claimed by other mayors, which the player can play in but not save to the server. With its own server, since a mayor can only claim one city in a region, and the other classes' tests claim cities for some of the same mayors (eg. Bob)."""
+
+
+	@classmethod
+	def setUpClass(cls):
+
+		super().setUpClass()
+
+		cls.joined_server = cls.join()
+		cls.game_monitor, cls.game = cls.start_game_monitor(cls.joined_server)
+
+		cls.dll = launcher.FakeDLL(cls.game.bridge_port)
+		cls.addClassCleanup(cls.dll.close)
+
+
+	def save_other_mayors_city(self, user_id, x, y, city, mayor, date):
+		"""Another mayor saves their city at a tile. Returns their savegame, once the launcher has downloaded it."""
+
+		path = launcher.local_savegame_path(x, y)
+		savegame = harness.make_savegame(self.server.savegame_path(x, y), self.temporary_directory() / "city.sc4", city=city, mayor=mayor, date=date)
+		self.assertEqual(self.server.push(user_id, [savegame]), "ok")
+		self.assertTrue(harness.wait_for(lambda: harness.md5(path) == harness.md5(savegame), timeout=40, interval=0.2), f"The launcher didn't replace its savegame with {mayor}'s.")
+
+		return savegame
+
+
+	def save_refused(self, path, city, date):
+		"""The player saves the city at `path` in game, after playing on to another day, and the server refuses it. Returns once the launcher has told the player."""
+
+		start = len(self.dll.messages)
+		self.dll.send(type="pre_save", name=city)
+		harness.make_savegame(path, path, city=city, date=date)
+		self.dll.send(type="saved", name=city, path=str(path))
+
+		# Only an alert sent after this save counts, since the tests share the game session and every refused save gets the same alert
+		self.assertIsNotNone(self.dll.wait_for("alert", text_start="Save push failed! ", since=start), self.dll.messages)
+
+
+	def test_other_mayors_city_isnt_pushed_as_the_players(self):
+		"""Guards against the player's save of a city another mayor claimed being taken as the player's, which would take the city from that mayor."""
+
+		path = launcher.local_savegame_path(4, 4)
+		bobs_savegame = self.save_other_mayors_city("bob", 4, 4, city="Bobtown", mayor="Bob", date=2)
+
+		# Opening it warns the player that their saves there won't be kept
+		self.dll.send(type="city_loaded", name="Bobtown", path=str(path))
+		guard = self.dll.wait_for("guard", path=str(path))
+		self.assertIsNotNone(guard, self.dll.messages)
+		self.assertEqual(guard["owner"], "Bob")
+
+		# They save it anyway
+		self.save_refused(path, "Bobtown", date=3)
+
+		# So the city is still Bob's on the server, as he saved it
+		tile = self.server.tile(4, 4)
+		self.assertEqual(tile["owner"], harness.hash_user_id("bob"))
+		self.assertEqual(tile["hashcode"], harness.md5(bobs_savegame))
+
+		# And the launcher doesn't treat it as the player's: it's never autosaved, which would only bring up a failed save every few minutes
+		self.assertIsNone(self.dll.wait_for("autosave", path=str(path), timeout=5), self.dll.messages)
+
+
+	def test_changes_to_other_mayors_city_are_replaced_by_their_next_save(self):
+		"""Guards against the player's refused save of another mayor's city keeping that mayor's later saves out, which would leave the player with a copy of the city nobody else has."""
+
+		path = launcher.local_savegame_path(12, 12)
+		self.save_other_mayors_city("dave", 12, 12, city="Davetown", mayor="Dave", date=2)
+
+		# The player plays on in Dave's city to a later day than Dave will, saves it, and goes back to the region
+		self.dll.send(type="city_loaded", name="Davetown", path=str(path))
+		self.save_refused(path, "Davetown", date=10)
+		self.dll.send(type="city_exited", name="Davetown")
+
+		# Dave's next save replaces the player's changes
+		self.save_other_mayors_city("dave", 12, 12, city="Davetown", mayor="Dave", date=3)
+
+
 if __name__ == "__main__":
 	unittest.main()

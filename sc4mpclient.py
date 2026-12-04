@@ -1198,6 +1198,12 @@ def show_warning(e):
 		messagebox.showwarning(SC4MP_TITLE, message)
 
 
+def set_button_state(button, state):
+	"""Sets the state of a button only if it changes, since setting it clears the highlight of a button under the mouse."""
+	if str(button['state']) != state:
+		button['state'] = state
+
+
 def center_window(window):
 	"""Centers a tkinter window."""
 	win = window
@@ -2223,27 +2229,27 @@ class ServerList(th.Thread):
 					# Enable or disable buttons and update labels
 					server_id = self.ui.tree.focus()
 					if server_id == "" or server_id not in self.servers.keys():
-						self.ui.connect_button['state'] = tk.DISABLED
-						self.ui.details_button['state'] = tk.DISABLED
-						self.ui.export_button['state'] = tk.DISABLED
+						set_button_state(self.ui.connect_button, tk.DISABLED)
+						set_button_state(self.ui.details_button, tk.DISABLED)
+						set_button_state(self.ui.export_button, tk.DISABLED)
 						self.ui.address_label["text"] = ""
 						self.ui.description_label["text"] = ""
 						self.ui.url_label["text"] = ""
 					else:
-						self.ui.connect_button['state'] = tk.NORMAL
+						set_button_state(self.ui.connect_button, tk.NORMAL)
 						if "Offline" in self.servers[server_id].categories:
 							self.ui.address_label["text"] = "Offline"
 							self.ui.address_label["fg"] = "red"
-							self.ui.details_button['state'] = tk.DISABLED
+							set_button_state(self.ui.details_button, tk.DISABLED)
 						else:
 							self.ui.address_label["text"] = self.servers[server_id].host + ":" + str(self.servers[server_id].port)
 							self.ui.address_label["fg"] = "gray"
-							self.ui.details_button['state'] = tk.NORMAL
+							set_button_state(self.ui.details_button, tk.NORMAL)
 						# Online servers are synced before exporting, offline ones need a copy
 						if can_export_regions(self.servers[server_id]):
-							self.ui.export_button['state'] = tk.NORMAL
+							set_button_state(self.ui.export_button, tk.NORMAL)
 						else:
-							self.ui.export_button['state'] = tk.DISABLED
+							set_button_state(self.ui.export_button, tk.DISABLED)
 						self.ui.description_label["text"] = self.servers[server_id].server_description
 						self.ui.url_label["text"] = self.servers[server_id].server_url
 

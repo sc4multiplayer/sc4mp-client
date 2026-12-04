@@ -4263,7 +4263,13 @@ class GameMonitor(th.Thread):
 
 		try:
 
-			new_cfg_hashcode = md5(get_sc4_cfg_path())
+			# Nothing to compare until SC4 writes its config
+			#  -> without `sync_simcity_4_cfg`, there's none until the player first switches regions
+			cfg_path = get_sc4_cfg_path()
+			if not cfg_path.exists():
+				return
+
+			new_cfg_hashcode = md5(cfg_path)
 
 			# The config changes when the player switches regions
 			if self.cfg_hashcode is not None and new_cfg_hashcode != self.cfg_hashcode:

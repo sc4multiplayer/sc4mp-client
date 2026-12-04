@@ -313,9 +313,11 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		(Path(directory.name) / "_Cache").mkdir()
 		self.alpha = region_path / "City - Alpha.sc4"
 		self.bravo = region_path / "City - Bravo.sc4"
-		for name in ("alpha-server", "bravo-server"):
-			(Path(directory.name) / "_Cache" / name).write_bytes(b"x")
-		file_table = [["alpha-server", 1, "Plains/City - Alpha.sc4"], ["bravo-server", 1, "Plains/City - Bravo.sc4"]]
+		self.alpha_server = hashlib.md5(b"a").hexdigest()	# cached files are named after their md5, which the launcher checks
+		self.bravo_server = hashlib.md5(b"b").hexdigest()
+		(Path(directory.name) / "_Cache" / self.alpha_server).write_bytes(b"a")
+		(Path(directory.name) / "_Cache" / self.bravo_server).write_bytes(b"b")
+		file_table = [[self.alpha_server, 1, "Plains/City - Alpha.sc4"], [self.bravo_server, 1, "Plains/City - Bravo.sc4"]]
 
 		class Socket:
 			def __enter__(self):
@@ -394,7 +396,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 
 		self.download()
 
-		self.assertEqual(self.synced(), ["alpha-server"])
+		self.assertEqual(self.synced(), [self.alpha_server])
 
 
 	def test_not_until_a_locked_neighbour_is_in_place(self):
@@ -406,7 +408,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		# Tried again, and it goes through
 		self.bravo_result = True
 		self.monitor.download_cities()
-		self.assertEqual(self.synced(), ["alpha-server"])
+		self.assertEqual(self.synced(), [self.alpha_server])
 
 
 	def test_not_when_the_neighbour_was_kept(self):
@@ -424,7 +426,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		self.assertEqual(self.synced(), [])
 
 		# It isn't tried again, so even once it's on disk the game may not have what it changed
-		self.monitor.cities[self.bravo] = "bravo-server"
+		self.monitor.cities[self.bravo] = self.bravo_server
 		self.monitor.pending_downloads.append({"region": "Plains", "coords": [20, 20], "filename": "City - Alpha.sc4"})
 		self.monitor.download_cities()
 		self.assertEqual(self.synced(), [])
@@ -466,7 +468,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 
 		self.download()
 		self.assertEqual(self.replaced, [(24, 20)])
-		self.assertEqual(self.synced(), ["alpha-server"])	# the game still confirms it has what the neighbours changed
+		self.assertEqual(self.synced(), [self.alpha_server])	# the game still confirms it has what the neighbours changed
 
 		# Nothing is tried again while the city stays open, so no savegame is read again
 		requests = self.file_table_requests
@@ -478,7 +480,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		self.monitor.open_city_key = None
 		self.monitor.download_cities()
 		self.assertEqual(self.replaced, [(24, 20), (20, 20)])
-		self.assertEqual(self.monitor.cities[self.alpha], "alpha-server")
+		self.assertEqual(self.monitor.cities[self.alpha], self.alpha_server)
 		self.assertEqual(self.monitor.deferred_downloads, [])
 
 
@@ -513,7 +515,7 @@ class SyncedAfterNeighboursTest(unittest.TestCase):
 		self.alpha.write_bytes(b"saved")
 		self.monitor.download_cities()
 		self.assertIn((24, 20), self.replaced)
-		self.assertEqual(self.synced(), ["alpha-server"])
+		self.assertEqual(self.synced(), [self.alpha_server])
 
 
 class CityLoadedTest(unittest.TestCase):

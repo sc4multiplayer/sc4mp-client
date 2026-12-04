@@ -9,6 +9,7 @@ from threading import Thread
 
 
 BUFFER_SIZE = 4096
+MAX_JSON_SIZE = 64_000_000	# bytes. File tables are the largest messages, and even big plugin folders make a few MB
 
 MESSAGE_PROTOCOL = 'SC4MP'
 
@@ -68,7 +69,10 @@ def recv_json(s: socket.socket, length_encoding="I"):
 		data_size = struct.unpack(length_encoding, length_header)[0]
 		data_size_read = 0
 
-		data = b""
+		if data_size > MAX_JSON_SIZE:
+			raise NetworkException(f"Message too large ({data_size} bytes).")
+
+		data = bytearray()	# a bytearray, since adding to bytes copies them each time
 		
 		while data_size_read < data_size:
 
@@ -214,7 +218,7 @@ def request(s, command, **headers) -> dict:
 			)
 		
 		if error := h.get('error'):
-			raise NetworkException(error)
+			raise RefusedException(error)
 
 		return h
 	
@@ -806,7 +810,11 @@ class NetworkException(Exception):
 
 	def __str__(self):
 		
-		return self.message
+		return str(self.message)	# eg. an `error` header that isn't a string
+
+
+class RefusedException(NetworkException):
+	"""The server answered with an error (eg. "Incorrect password."), so trying again won't help, unlike when the connection fails."""
 
 
 class ConnectionClosedException(NetworkException):

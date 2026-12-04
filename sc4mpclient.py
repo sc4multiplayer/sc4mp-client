@@ -10406,8 +10406,8 @@ class GameMonitorUI(tk.Toplevel):
 		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
 
 		# Geometry
-		self.geometry(f"420x280+{sc4mp_game_monitor_x}+{sc4mp_game_monitor_y}")
-		self.minsize(420, 280)
+		self.geometry(f"420x325+{sc4mp_game_monitor_x}+{sc4mp_game_monitor_y}")
+		self.minsize(420, 325)
 		self.columnconfigure(0, weight=1)
 		self.rowconfigure(1, weight=1)
 
@@ -10518,6 +10518,10 @@ class GameMonitorUI(tk.Toplevel):
 		self.ping_frame.left.grid(column=0, row=0, sticky="w")
 		self.ping_frame.right = tk.Label(self.ping_frame, text="", fg="gray")
 		self.ping_frame.right.grid(column=1, row=0, sticky="e")
+
+		# Details button
+		self.details_button = ttk.Button(self, text="Details", command=self.details)
+		self.details_button.grid(column=1, row=3, rowspan=1, columnspan=1, padx=10, pady=10, sticky="se")
 
 
 	def chat_placeholder(self, show):
@@ -10696,6 +10700,16 @@ class GameMonitorUI(tk.Toplevel):
 					pass
 
 		th.Thread(target=send, daemon=True).start()
+
+
+	def details(self):
+
+		details_ui = ServerDetailsUI(self.parent.server)
+
+		# The details window takes the grab, so give it back to the game monitor once it closes
+		self.wait_window(details_ui)
+		if self.winfo_exists():
+			self.grab_set()
 
 
 	def delete_window(self):

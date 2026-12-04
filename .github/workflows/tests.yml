@@ -43,15 +43,19 @@ jobs:
         with:
           path: sc4mp-client
 
-      # The tests run the launcher against a real server: the server's branch with the same name as the one this pull request
-      # or push is for (main or feature), or main if the server has no such branch (eg. a pull request into another one's branch)
+      # The tests run the launcher against a real server: the server's branch with the same name as this pull request's own branch
+      # (for changes made in both, eg. realtime-neighbour-sync), else the one it's for (main or feature), or main if the server has
+      # neither (eg. a pull request into another one's branch)
       - name: Pick the server's branch
         id: server
         shell: bash
         env:
+          HEAD_BRANCH: ${{ github.head_ref }}
           BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
-          if ! git ls-remote --exit-code --heads "https://github.com/$SERVER_REPOSITORY" "refs/heads/$BRANCH" > /dev/null; then
+          if [ -n "$HEAD_BRANCH" ] && git ls-remote --exit-code --heads "https://github.com/$SERVER_REPOSITORY" "refs/heads/$HEAD_BRANCH" > /dev/null; then
+            BRANCH=$HEAD_BRANCH
+          elif ! git ls-remote --exit-code --heads "https://github.com/$SERVER_REPOSITORY" "refs/heads/$BRANCH" > /dev/null; then
             BRANCH=main
           fi
           echo "Testing with the server's $BRANCH branch."

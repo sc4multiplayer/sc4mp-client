@@ -27,6 +27,8 @@ TEXT_TYPE = 0x2026960B
 # File name in `ui` -> instance, for `sc4mp-ui.dat`. The instances are the game's, so these replace its UI
 UI_FILES = {
 	"region-view.ui": 0xAA920991,
+	"region-city-panel.ui": 0xCA539340,
+	"region-empty-tile-panel.ui": 0x0A8CD184,
 	"play-options.ui": 0x0A7DF315,
 	"graphics-options.ui": 0x8A7E052F,
 }
@@ -36,6 +38,7 @@ UI_FILES = {
 IMAGE_FILES = {
 	"delete-city-button.png": 0x14416312,
 	"grid-button.png": 0x14416314,
+	"panel-delete-city-button.png": 0x14416324,
 	"splash.png": 0xEA7F0EAE,
 	"sc4mp-button.png": 0x14416302,
 }

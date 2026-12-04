@@ -9,6 +9,7 @@ from threading import Thread
 
 
 BUFFER_SIZE = 4096
+MAX_JSON_SIZE = 64_000_000	# bytes. File tables are the largest messages, and even big plugin folders make a few MB
 
 MESSAGE_PROTOCOL = 'SC4MP'
 
@@ -32,6 +33,7 @@ COMMAND_TOKEN = 'Token'
 COMMAND_TIME = 'Time'
 COMMAND_LOADING_BACKGROUND = 'LdgBkg'
 COMMAND_SUBSCRIBE = 'Subscr'
+COMMAND_CHAT = 'Chat'
 COMMAND_ALBUM = 'Album'
 COMMAND_ALBUM_PICTURE = 'AlbPic'
 COMMAND_ALBUM_UPLOAD = 'AlbUpl'
@@ -71,7 +73,10 @@ def recv_json(s: socket.socket, length_encoding="I"):
 		data_size = struct.unpack(length_encoding, length_header)[0]
 		data_size_read = 0
 
-		data = b""
+		if data_size > MAX_JSON_SIZE:
+			raise NetworkException(f"Message too large ({data_size} bytes).")
+
+		data = bytearray()	# a bytearray, since adding to bytes copies them each time
 		
 		while data_size_read < data_size:
 
@@ -217,7 +222,7 @@ def request(s, command, **headers) -> dict:
 			)
 		
 		if error := h.get('error'):
-			raise NetworkException(error)
+			raise RefusedException(error)
 
 		return h
 	
@@ -654,6 +659,13 @@ class ClientSocket(Socket):
 		return pluck_header(response, 'events', list)
 
 
+	def chat(self, message: str, **headers):
+
+		self.request(
+			command=COMMAND_CHAT, message=message, **headers
+		)
+
+
 	def album(self, region, **headers) -> list:
 
 		self.request(COMMAND_ALBUM, region=region, **headers)
@@ -755,6 +767,7 @@ class BaseRequestHandler(Thread):
 			COMMAND_TIME: self.res_time,
 			COMMAND_LOADING_BACKGROUND: self.res_loading_background,
 			COMMAND_SUBSCRIBE: self.res_subscribe,
+			COMMAND_CHAT: self.res_chat,
 			COMMAND_ALBUM: self.res_album,
 			COMMAND_ALBUM_PICTURE: self.res_album_picture,
 			COMMAND_ALBUM_UPLOAD: self.res_album_upload,
@@ -765,6 +778,7 @@ class BaseRequestHandler(Thread):
 			COMMAND_SAVE,
 			COMMAND_TOKEN,
 			COMMAND_SUBSCRIBE,
+			COMMAND_CHAT,
 			COMMAND_ALBUM_UPLOAD,
 			COMMAND_ALBUM_DELETE
 		]
@@ -800,6 +814,7 @@ class BaseRequestHandler(Thread):
 	def res_time(self): self.respond()
 	def res_loading_background(self): self.respond()
 	def res_subscribe(self): self.respond()
+	def res_chat(self): self.respond()
 	def res_album(self): self.respond()
 	def res_album_picture(self): self.respond()
 	def res_album_upload(self): self.respond()
@@ -856,7 +871,11 @@ class NetworkException(Exception):
 
 	def __str__(self):
 		
-		return self.message
+		return str(self.message)	# eg. an `error` header that isn't a string
+
+
+class RefusedException(NetworkException):
+	"""The server answered with an error (eg. "Incorrect password."), so trying again won't help, unlike when the connection fails."""
 
 
 class ConnectionClosedException(NetworkException):

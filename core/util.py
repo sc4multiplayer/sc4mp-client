@@ -61,6 +61,25 @@ def md5(filename) -> str:
 	return hash_md5.hexdigest()
 
 
+def check_release_asset_digest(path, asset) -> None:
+	"""Raises `ValueError` unless the file at `path` has the SHA-256 GitHub published for the release asset `asset` (one of a release's `assets` in GitHub's API)."""
+
+	# GitHub gives each release asset a digest like "sha256:09eb..."
+	#  -> files uploaded before mid-2025 have none (`null`), so there's nothing to check them against, and they aren't trusted
+	#  -> a digest that isn't a SHA-256 can't be checked here either
+	digest = asset.get("digest")
+	if digest is None or not digest.startswith("sha256:"):
+		raise ValueError(f"GitHub has no SHA-256 for {asset['name']}.")
+
+	sha256 = hashlib.sha256()
+	with open(path, "rb") as file:
+		for chunk in iter(lambda: file.read(4096), b""):
+			sha256.update(chunk)
+
+	if "sha256:" + sha256.hexdigest() != digest:
+		raise ValueError(f"{asset['name']} doesn't match the SHA-256 GitHub published for it.")
+
+
 def format_version(version: tuple[int, int, int]) -> str:
 	"""Converts a version number from a tuple to a string."""
 
@@ -247,15 +266,18 @@ def update_dll():
 	response.raise_for_status()
 
 	release = response.json()
-	assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+	assets = {asset["name"]: asset for asset in release["assets"]}
 
 	for filename in FILENAMES:
 
-		response = requests.get(assets[filename])
+		response = requests.get(assets[filename]["browser_download_url"])
 		response.raise_for_status()
 
 		with (Path("resources") / filename).open("wb") as file:
 			file.write(response.content)
+
+		# The launcher's installer ships these files to players, so a broken download stops the build here
+		check_release_asset_digest(Path("resources") / filename, assets[filename])
 
 	return release["tag_name"]
 

@@ -543,6 +543,11 @@ def check_updates():
 									if cancelled():
 										return
 
+									# Check the installer against the SHA-256 GitHub published for it before running it
+									#  -> a download that's broken or incomplete would otherwise be installed over the launcher
+									#  -> if it doesn't match, the update fails like any other failed download, and is tried again
+									check_release_asset_digest(destination, asset)
+
 									# Pause if necessary
 									pause()
 

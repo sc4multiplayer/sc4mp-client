@@ -104,12 +104,15 @@ class FakeDLL:
 		self.socket.sendall((json.dumps(message) + "\n").encode())
 
 
-	def wait_for(self, message_type, timeout=30, text_start=None, **values):
-		"""Returns the first message of a type from the launcher (with the given values, and a `text` starting with `text_start` if given), waiting for it if it wasn't received yet. Returns `None` if it doesn't arrive in time."""
+	def wait_for(self, message_type, timeout=30, text_start=None, since=0, **values):
+		"""Returns the first message of a type from the launcher (with the given values, and a `text` starting with `text_start` if given), waiting for it if it wasn't received yet. Returns `None` if it doesn't arrive in time.
+
+		Only the messages after the first `since` are looked at, so a test can wait for one that comes after something it did (eg. `since=len(dll.messages)`), when an earlier test got the same message.
+		"""
 
 		def find():
 			with self.lock:
-				messages = list(self.messages)
+				messages = self.messages[since:]
 			for message in messages:
 				if message.get("type") != message_type:
 					continue
@@ -173,6 +176,14 @@ class LauncherTestCase(harness.ServerTestCase):
 		database.join(10)
 
 
+	@classmethod
+	def restart(cls):
+		"""Stops the launcher's database and loads it again from its file, as when the player closes and opens the launcher again. Only what the launcher saved to disk is kept."""
+
+		cls.stop_database()
+		sc4mpclient.load_database()
+
+
 	def logs(self):
 
 		return self.launcher_log() + super().logs()
@@ -209,6 +220,22 @@ class LauncherTestCase(harness.ServerTestCase):
 			loader.prep_regions()
 		except Exception as e:
 			raise AssertionError(f"Joining the server failed: {e}{cls.launcher_log()}{cls.server.log_tail()}") from e
+
+		return server
+
+
+	def log_in(self, password=None):
+		"""Logs in to the server like the launcher's loading window does when joining (`ServerLoader.fetch_server` and `authenticate`), with `password` as if the player typed it in. Returns the launcher's `Server`.
+
+		Without the launcher's windows, a password the server needs and doesn't get fails with "Incorrect password." where the launcher would ask for it.
+		"""
+
+		server = sc4mpclient.Server(harness.HOST, self.server.port)
+		loader = sc4mpclient.ServerLoader(None, server)
+		loader.fetch_server()
+		if password is not None:
+			server.password = password
+		loader.authenticate()
 
 		return server
 

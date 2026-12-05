@@ -319,6 +319,8 @@ def main():
 			else:
 				sc4mp_ui = UI()
 			close_splash()
+			if is_macos():
+				sc4mp_ui.createcommand("tk::mac::Quit", sc4mp_ui.destroy)	# Tk on Mac otherwise ends the launcher on the spot when it's quit (eg. with Cmd+Q), without the cleanup below
 			sc4mp_ui.mainloop()
 		else:
 			sc4mp_ui = None
@@ -397,6 +399,10 @@ def cleanup():
 	sc4mp_shutting_down = True
 
 	sc4mp_servers_database.end = True
+
+	# The launcher may be closed before it sees the game close
+	if sc4mp_launcher_lock is not None:
+		recover_sc4_user_path()
 
 
 def load_config():
@@ -1189,7 +1195,10 @@ def redirect_sc4_user_path(user_path: Path) -> int:
 
 
 def restore_sc4_user_path(user_path: Path) -> bool:
-	"""Puts the player's SimCity 4 folder back after `redirect_sc4_user_path`. Returns `False`, leaving it for later, while the launcher's folder is in use (see `is_sc4mp_folder_in_use`)."""
+	"""Puts the player's SimCity 4 folder back after `redirect_sc4_user_path`. Returns `False`, leaving it for later, while the game runs.
+
+	Only the game holds it back: other programs with files open in the launcher's folder (eg. file sharing or backups) use it by its own path, which doesn't change.
+	"""
 
 	with sc4mp_user_path_lock:
 
@@ -1199,8 +1208,13 @@ def restore_sc4_user_path(user_path: Path) -> bool:
 		if not linked and not os.path.lexists(backup_path):
 			return True
 
-		if is_sc4mp_folder_in_use():
-			print(f"[WARNING] \"{SC4MP_LAUNCHPATH}\" is in use, so \"{user_path}\" is left as it is for now.")
+		try:
+			running = process_exists("simcity 4.exe")
+		except Exception as e:
+			show_error(f"Unable to check whether SimCity 4 is running.\n\n{e}", no_ui=True)
+			running = True
+		if running:
+			print(f"[WARNING] SimCity 4 is running, so \"{user_path}\" is left as it is for now.")
 			return False
 
 		if linked:
@@ -1220,37 +1234,8 @@ def restore_sc4_user_path(user_path: Path) -> bool:
 		return True
 
 
-def is_sc4mp_folder_in_use() -> bool:
-	"""Whether the game, or any other program, uses the launcher's folder, so the player's folder mustn't be put back yet.
-
-	Programs with files open in it count too (found with `lsof`), so a game that isn't recognised by its app still does.
-	If `lsof` fails, a game that can't be told to be closed counts as running.
-	"""
-
-	try:
-		running = process_exists("simcity 4.exe")
-	except Exception as e:
-		show_error(f"Unable to check whether SimCity 4 is running.\n\n{e}", no_ui=True)
-		running = None
-
-	if running:
-		return True
-
-	try:
-		output = subprocess.run(["lsof", "-t", "+D", str(SC4MP_LAUNCHPATH)], capture_output=True, text=True, timeout=60).stdout
-	except Exception as e:
-		print(f"[WARNING] Unable to check which programs use \"{SC4MP_LAUNCHPATH}\" ({e}).")
-		return running is None
-
-	for pid in output.split():
-		if int(pid) != os.getpid():
-			return True
-
-	return False
-
-
 def restore_sc4_user_path_when_closed(user_path: Path, session: int) -> None:
-	"""Puts the player's SimCity 4 folder back once nothing uses the launcher's folder, unless a newer session has linked it meanwhile (eg. the player left the server while the game ran, then joined again)."""
+	"""Puts the player's SimCity 4 folder back once the game has closed, unless a newer session has linked it meanwhile (eg. the player left the server while the game ran, then joined again)."""
 
 	try:
 		deadline = time.time() + sc4mp_config["SC4"]["macos_start_timeout"]
@@ -1261,7 +1246,7 @@ def restore_sc4_user_path_when_closed(user_path: Path, session: int) -> None:
 				if restore_sc4_user_path(user_path):
 					return
 			time.sleep(1)
-		show_error("SimCity 4 is still using the launcher's folder, so your SimCity 4 folder will be put back the next time the launcher starts while the game is closed.")
+		show_error("SimCity 4 is still running, so your SimCity 4 folder will be put back the next time the launcher starts while the game is closed.")
 	except Exception as e:
 		show_error(f"Unable to put your SimCity 4 folder back. It's in \"{get_sc4_user_backup_path(user_path)}\".\n\n{e}")
 
@@ -1333,10 +1318,7 @@ def process_exists(process_name): #TODO deprecate in favor of `process_count`?
 		last_line = output.strip().split('\r\n')[-1]
 		return last_line.lower().startswith(process_name.lower())
 	elif is_macos() and process_name.lower() == "simcity 4.exe":
-		path = get_sc4_path()
-		if path is None:
-			return None	# can't tell, which mustn't be taken as the game having closed (see `start_sc4_app`)
-		return len(get_app_pids(path)) > 0
+		return len(get_sc4_app_pids()) > 0
 	else:
 		return None
 
@@ -1346,24 +1328,27 @@ def is_macos() -> bool:
 	return platform.system() == "Darwin"
 
 
-def get_app_pids(app_path: Path) -> list[int]:
-	"""Returns the PIDs of the processes running any program in the Mac app bundle at `app_path`.
+def get_sc4_app_pids() -> list[int]:
+	"""Returns the PIDs of the processes running any program in a copy of the Mac version, wherever it's installed, so a copy the launcher didn't start still counts.
 	 -> the game first runs as Aspyr's launcher window, then as another program in the same process
-	 -> paths are compared ignoring case, like the Mac's disks do, since `ps` may show them in another case than the launcher has
+	 -> apps are matched by name, ignoring case and spaces, since Steam's copy is "Sim City 4 Deluxe Edition.app" and others are "SimCity 4 Deluxe Edition.app"
 	"""
 
-	bundle_paths = []
-	for path in (app_path.absolute(), app_path.resolve()):
-		bundle_paths.append(str(path).lower() + "/")
+	app_names = ["simcity4"]
+	sc4_path = get_sc4_path()
+	if sc4_path is not None:
+		app_names.append(sc4_path.stem.lower().replace(" ", ""))	# a copy the player renamed
 
 	output = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=True).stdout
 
 	pids = []
 	for line in output.splitlines():
 		pid, _, program_path = line.strip().partition(" ")
-		if not program_path.strip().lower().startswith(tuple(bundle_paths)):
-			continue
-		pids.append(int(pid))
+		for name in Path(program_path.strip()).parts:
+			name = name.lower().replace(" ", "")
+			if name.endswith(".app") and name.startswith(tuple(app_names)):
+				pids.append(int(pid))
+				break
 
 	return pids
 

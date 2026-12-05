@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -95,7 +96,7 @@ class GameBundle:
 class MacTestCase(unittest.TestCase):
 	"""The launcher's settings and files in a temporary folder, the player's SimCity 4 folder (`self.user_path`) in the temporary home folder `tests/launcher.py` sets, and a stand-in for the game (`self.game`)."""
 
-	LAUNCHER_STATE = ("sc4mp_config", "SC4MP_CONFIG_PATH", "SC4MP_RESOURCES_PATH", "SC4MP_LAUNCHPATH", "SC4MP_LAUNCHRESW", "SC4MP_LAUNCHRESH", "SC4MP_CUSTOMPATH", "sc4mp_launcher_lock")
+	LAUNCHER_STATE = ("sc4mp_config", "SC4MP_CONFIG_PATH", "SC4MP_RESOURCES_PATH", "SC4MP_LAUNCHPATH", "SC4MP_LAUNCHRESW", "SC4MP_LAUNCHRESH", "SC4MP_CUSTOMPATH", "sc4mp_launcher_lock", "sc4mp_shutting_down", "sc4mp_servers_database")
 
 
 	def setUp(self):
@@ -205,7 +206,7 @@ class UserFolderTest(MacTestCase):
 
 
 	def test_folder_comes_back_after_a_crash_once_the_game_has_closed(self):
-		"""After the launcher dies mid-game, the player's folder must come back at the next start, but not under a game still running, which would save into it."""
+		"""After the launcher dies mid-game, the player's folder must come back at the next start, but not under a game still running, which would save into it. Other programs with files open in the launcher's folder (eg. Docker's file sharing) mustn't hold it back."""
 
 		sc4mpclient.redirect_sc4_user_path(self.user_path)	# and the launcher is gone before restoring it
 		self.game.start()
@@ -215,11 +216,28 @@ class UserFolderTest(MacTestCase):
 		self.assertTrue(self.link_in_place())
 		self.assertEqual(self.folder_files(self.backup_path), self.players_files)
 
+		other_program = subprocess.Popen(["sleep", "60"], cwd=sc4mpclient.SC4MP_LAUNCHPATH)
+		self.addCleanup(other_program.wait)
+		self.addCleanup(other_program.kill)
+
 		self.game.stop()
 		sc4mpclient.recover_sc4_user_path()
 		self.assertFalse(self.user_path.is_symlink())
 		self.assertEqual(self.folder_files(self.user_path), self.players_files)
 		self.assertFalse(self.backup_path.exists())
+
+
+	def test_folder_comes_back_when_the_launcher_closes(self):
+		"""The launcher can be closed before it sees the game close, which would leave the player's folder linked until it next starts."""
+
+		sc4mpclient.recover_sc4_user_path()	# as the launcher does when it starts
+		sc4mpclient.redirect_sc4_user_path(self.user_path)
+		sc4mpclient.sc4mp_servers_database = types.SimpleNamespace()	# which `cleanup` stops
+
+		sc4mpclient.cleanup()
+
+		self.assertFalse(self.user_path.is_symlink())
+		self.assertEqual(self.folder_files(self.user_path), self.players_files)
 
 
 class StartGameTest(MacTestCase):

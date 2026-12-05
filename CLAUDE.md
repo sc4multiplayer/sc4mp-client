@@ -6,7 +6,7 @@ This is the SC4MP launcher ("client") of the SimCity 4 Multiplayer Project: the 
 
 - Almost all of the code is in `sc4mpclient.py`. Keep new code there, next to the code it belongs with.
 - CONTRIBUTING.md asks for PEP 8, but the code is indented with tabs and has its own conventions (below): follow the code.
-- `core/` is shared with sc4mp-server and must stay **byte-for-byte the same** in both repositories (`tests/test_core.py` checks it). Change it in both together, in matching PRs.
+- `core/` is shared with sc4mp-server and must stay **byte-for-byte the same** in both repositories (when they differ, the Drift workflow opens a "Sync core/" PR). Change it in both together, in matching PRs.
 - While the game runs, the launcher talks to the SC4MP DLL (sc4mp-dll) over a local TCP connection with one JSON message per line (`GameBridge`). Keep messages backward compatible: older DLLs must keep working, and new message types must be safe for them to ignore.
 - The game monitor, the bridge and the tk UI run on different threads. Protect anything they share, and don't touch tk widgets from other threads.
 - Savegames must never be lost or corrupted: write files to a temporary file and replace the original in one step, and never replace a savegame the game has open.
@@ -29,16 +29,21 @@ about this repository; where it's more specific, it wins.
 3. **Pick the branch.** Branch from `main`, and name the branch `<issue number>-<short-slug>` (eg. `451-refresh-in-game`). If a branch for
    the issue already exists, use it instead of starting another. Long-running branches (eg. `feature` in the launcher and server) get
    `main` merged into them separately, so don't open a copy of a bug fix against them. The exception is a bug that only exists in that
-   branch's code: branch from it and open the PR into it.
+   branch's code: branch from it and open the PR into it. If you opened the issue yourself, push the branch right away, before making
+   the change: the GitHub bot starts on new issues that have no branch 10 minutes after they're opened.
 4. **Make the change** (see "Changes" and "Code style" below).
 5. **Test it** (see "Testing" below).
-6. **Open the pull request**, titled like the branch, with "Closes #<issue>" and how it was tested in the description. One pull request
-   per change. Agents assign their issues and pull requests to the person they're working for, or to the maintainer (kegsmr) when
-   they run on their own (eg. scheduled tasks).
+6. **Open the pull request**, titled exactly like the branch: the issue number, then a short slug in lowercase kebab case (eg.
+   `451-refresh-in-game`), never a sentence. Only pull requests that workflows open (eg. "Update bundled files") are titled otherwise.
+   Put "Closes #<issue>" and how it was tested in the description. One pull request per change. Agents assign their issues and pull
+   requests to the person they're working for, or to the maintainer (kegsmr) when they run on their own (eg. scheduled tasks).
 7. **Answer reviews** on the same branch: make the changes asked for, and reply to each comment saying what changed, or answering it.
 
-The @claude bot on GitHub works on its own `claude/...` branches and can't open pull requests: it posts a link instead, and the person
-who asked opens the PR from it. That's fine; follow the other steps.
+When an org member opens an issue and no one has pushed a branch for it 10 minutes later, the GitHub bot decides whether it can do it, and
+if so opens the pull request itself (add the `no bot` label to keep it off an issue, eg. an idea that needs discussing first). When someone
+mentions @claude, the bot works on its own `claude/...` branch and can't open pull requests: it posts a link instead, and the person who
+asked opens the PR from it. That's fine; follow the other steps. When a PR Claude made is opened, or its tests fail, the bot checks it and
+may push fixes to its branch, so pull before changing the branch again.
 
 If something isn't clear at any step, don't guess. Ask in a comment on the issue or PR and stop there, without making the change. That
 also goes for agents running unattended (eg. scheduled tasks and the GitHub bot), who can't ask anyone directly.
@@ -119,6 +124,11 @@ Python (the launcher, server, API and invites):
   visible. Anything visible also needs checking on Windows (and Windows 7 where it matters).
 - **Say what you couldn't test.** If you can't run the tests, build, or check something on Windows or in game (eg. you're the GitHub bot
   or a cloud session), say so in the PR and list what still needs checking by hand. Never claim a test you didn't run.
+- **Label what testing a PR needs.** When you open one, add a `needs test: <kind>` label for each kind of test it needs, so anyone can see
+  what's left: `build` (eg. the DLL's Build workflow or `docker build`), `automated` (the repository's tests), `by hand` (eg. running the
+  API or opening the website in a browser), `Windows`, `Windows 7` or `in game`. When a test is done and passes, swap its label for
+  `tested: <kind>` (the GitHub bot does this for `automated`, and for `build` in the DLL, when CI finishes). If one fails, add
+  `tested: failed` and say in a comment what failed. Only add a `tested:` label for a test you ran.
 - **Only add an automated test that would catch a real bug.** Check it fails without your change and passes with it, and say so in the
   PR. Test behaviour that matters to players and hosts (savegames, syncing, the protocol, safety checks) through the real code, eg. a real
   server and real files, rather than mocking the thing being tested.

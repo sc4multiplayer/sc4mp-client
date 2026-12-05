@@ -519,25 +519,7 @@ def check_updates():
 
 									# Download file (with a timeout so a stalled
 									# connection can't block cancelling forever)
-									download_size = int(open_url(download_url).headers["Content-Length"])
-									if ui is not None:
-										ui.label["text"] = "Downloading update... (0%)"
-										ui.progress_bar["mode"] = "determinate"
-										ui.progress_bar["maximum"] = download_size
-										ui.progress_bar["value"] = 0
-									with open_url(download_url) as rfile:
-										with open(destination, "wb") as wfile:
-											download_size_downloaded = 0
-											while download_size_downloaded < download_size:
-												pause()
-												if ui is not None and ui.cancel:
-													break
-												if ui is not None:
-													ui.label["text"] = f"Downloading update... ({int(100 * (download_size_downloaded / download_size))}%)"
-													ui.progress_bar["value"] = download_size_downloaded
-												bytes_read = rfile.read(SC4MP_BUFFER_SIZE)
-												download_size_downloaded += len(bytes_read)
-												wfile.write(bytes_read)
+									download_update(download_url, destination, ui, pause)
 
 									# Stop and delete the partial download if the user cancelled
 									if cancelled():
@@ -640,6 +622,32 @@ def check_updates():
 
 			# Show error silently and continue as usual
 			show_error(f"An error occurred while updating.\n\n{e}", no_ui=True)
+
+
+def download_update(download_url, destination, ui, pause):
+	"""Downloads the update's installer from `download_url` to `destination`, showing how far it got in the updater window `ui` (if there is one). `pause` waits while the player has paused the update, and the download stops early if they cancel it. Raises `ClientException` if the download is cut short."""
+
+	download_size = int(open_url(download_url).headers["Content-Length"])
+	if ui is not None:
+		ui.label["text"] = "Downloading update... (0%)"
+		ui.progress_bar["mode"] = "determinate"
+		ui.progress_bar["maximum"] = download_size
+		ui.progress_bar["value"] = 0
+	with open_url(download_url) as rfile:
+		with open(destination, "wb") as wfile:
+			download_size_downloaded = 0
+			while download_size_downloaded < download_size:
+				pause()
+				if ui is not None and ui.cancel:
+					break
+				if ui is not None:
+					ui.label["text"] = f"Downloading update... ({int(100 * (download_size_downloaded / download_size))}%)"
+					ui.progress_bar["value"] = download_size_downloaded
+				bytes_read = rfile.read(SC4MP_BUFFER_SIZE)
+				if not bytes_read:
+					raise ClientException("The download was cut short.")	# the connection closed before the end, so the rest will never come and the loop would run forever
+				download_size_downloaded += len(bytes_read)
+				wfile.write(bytes_read)
 
 
 def get_release_info(version="latest", timeout=10) -> dict:

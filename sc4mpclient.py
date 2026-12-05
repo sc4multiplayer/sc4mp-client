@@ -38,7 +38,7 @@ except ImportError:
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame, SC4Config
-from core.logging import Logger
+from core.logger import Logger
 from core.networking import ClientSocket, NetworkException, RefusedException
 from core.util import *
 

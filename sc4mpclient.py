@@ -8287,9 +8287,17 @@ class HostUI(tk.Toplevel):
 				server_selection_frame.tree.item(self.path.name, text=server_name)
 
 
-		def get_port(self) -> int:
+		def get_port(self, config=None) -> int:
+			"""The port in this server's settings, or in `config` (another server's settings)."""
 
-			return self.config.getint('NETWORK', 'port', fallback=SC4MP_PORT)
+			if config is None:
+				config = self.config
+
+			# A port that isn't a number (eg. edited by hand) is the default port, since that's the one the server uses then
+			try:
+				return config.getint('NETWORK', 'port', fallback=SC4MP_PORT)
+			except ValueError:
+				return SC4MP_PORT
 
 
 		def get_server_exe(self) -> Path:
@@ -8338,7 +8346,7 @@ class HostUI(tk.Toplevel):
 					continue
 				other_config = configparser.ConfigParser(interpolation=None)
 				other_config.read(other_path / "serverconfig.ini")
-				if other_config.getint('NETWORK', 'port', fallback=SC4MP_PORT) == port:
+				if self.get_port(other_config) == port:
 					other_name = other_config.get('INFO', 'server_name', fallback=other_path.name)
 					messagebox.showerror(SC4MP_TITLE, f"\"{other_name}\" is already running on port {port}. Stop it or change this server's port first.", parent=self)
 					return

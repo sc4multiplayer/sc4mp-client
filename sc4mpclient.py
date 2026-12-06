@@ -24,11 +24,11 @@ import tkinter.font as tkfont
 import traceback
 import webbrowser
 from argparse import ArgumentParser, Namespace
+from collections import deque
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tkinter import Menu, filedialog, messagebox, ttk
-from tkinter import font as tkfont
-from typing import Optional, Union
+from typing import NamedTuple, Optional, Union
 
 try:
 	from PIL import Image, ImageTk
@@ -39,17 +39,17 @@ except ImportError:
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame, SC4Config
-from core.networking import ClientSocket, NetworkException
+from core.networking import ClientSocket, NetworkException, RefusedException
 from core.util import *
 
 
 # Globals
 
-SC4MP_VERSION = "0.9.0"
+SC4MP_VERSION = "0.9.5"
 
 SC4MP_SERVERS = get_server_list()
 
-SC4MP_GITHUB_REPO = "kegsmr/sc4mp-client"
+SC4MP_GITHUB_REPO = "sc4multiplayer/sc4mp-client"
 
 SC4MP_URL = "https://www.sc4mp.org/"
 SC4MP_CONTRIBUTORS_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/contributors/"
@@ -99,6 +99,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("use_fullscreen_background", True),
 		("use_launcher_map", True),
 		("use_game_overlay", 1),
+		("legacy_game_monitor", False),
 		("allow_game_monitor_exit", True),
 
 		("save_server_passwords", True),
@@ -113,11 +114,15 @@ SC4MP_CONFIG_DEFAULTS = [
 		("sync_simcity_4_cfg", True),
 		("auto_refresh", True),
 
+		("autosave", True),
+		("autosave_interval", 15),	# minutes
+
 	]),
 	("STORAGE", [
 
 		("storage_path", Path("_SC4MP").absolute()),
-		("cache_size", 8000)
+		("cache_size", 8000),
+		("offline_regions", True)
 
 	]),
 	("SC4", [
@@ -163,6 +168,8 @@ SC4MP_RISKY_FILE_EXTENSIONS = [".bat", ".bin", ".cmd", ".com", ".cpl", ".dll",
 
 SC4MP_URL_PREFIX = "sc4mp://"
 
+SC4MP_OFFLINE_REGIONS_FREE_SPACE = 500000000	# bytes of disk space to leave free when saving copies of regions
+
 SC4MP_SERVERS_DOMAIN = "servers.sc4mp.org"
 SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 
@@ -170,12 +177,17 @@ sc4mp_ui = None
 
 sc4mp_current_server = None
 
+sc4mp_offline_regions_locks = {}	# by server ID, so the copy of a server's regions isn't updated by two threads at once (eg. exporting while the game monitor saves)
+sc4mp_offline_regions_locks_lock = th.Lock()
+
 sc4mp_game_monitor_x = 10
 sc4mp_game_monitor_y = 40
 
 sc4mp_server_update_check = True
 
 sc4mp_beta = None
+
+sc4mp_shutting_down = False	# set when the launcher closes, so threads still running don't report errors from its closed windows
 
 
 # Functions
@@ -257,6 +269,10 @@ def main():
 		# --exit-after argument
 		global sc4mp_exit_after
 		sc4mp_exit_after = args.exit_after
+
+		# --allow-multiple argument
+		global sc4mp_allow_multiple
+		sc4mp_allow_multiple = args.allow_multiple
 
 		# --host, --port and --password arguments
 		global sc4mp_host, sc4mp_port, sc4mp_password
@@ -352,7 +368,7 @@ def parse_args() -> Namespace:
 
 	parser.add_argument("--exit-after", help="exit after leaving the server", action="store_true")
 
-	parser.add_argument("--allow-multiple", help="allow more than one launcher to run at once", action="store_true")
+	parser.add_argument("--allow-multiple", help="allow more than one launcher, and game, to run at once", action="store_true")
 
 	# Unknown arguments, eg. the old single-dash flags, are ignored rather than stopping the launcher
 	args, unknown_args = parser.parse_known_args()
@@ -372,6 +388,9 @@ def prep():
 
 
 def cleanup():
+
+	global sc4mp_shutting_down
+	sc4mp_shutting_down = True
 
 	sc4mp_servers_database.end = True
 
@@ -509,13 +528,13 @@ def check_updates():
 
 									# Download file (with a timeout so a stalled
 									# connection can't block cancelling forever)
-									download_size = int(urllib.request.urlopen(download_url, timeout=10).headers["Content-Length"])
+									download_size = int(open_url(download_url).headers["Content-Length"])
 									if ui is not None:
 										ui.label["text"] = "Downloading update... (0%)"
 										ui.progress_bar["mode"] = "determinate"
 										ui.progress_bar["maximum"] = download_size
 										ui.progress_bar["value"] = 0
-									with urllib.request.urlopen(download_url, timeout=10) as rfile:
+									with open_url(download_url) as rfile:
 										with open(destination, "wb") as wfile:
 											download_size_downloaded = 0
 											while download_size_downloaded < download_size:
@@ -640,10 +659,10 @@ def get_release_info(repo=SC4MP_GITHUB_REPO, version="latest", timeout=10) -> di
 		github_api_call = f"https://api.github.com/repos/{repo}/releases/tags/v{version}"
 
 	try:
-		with urllib.request.urlopen(url=github_api_call, timeout=timeout) as url:
+		with open_url(github_api_call, timeout=timeout) as url:
 			return json.load(url)
 	except urllib.error.URLError as e:
-		raise ClientException("GitHub API call timed out.") from e
+		raise ClientException(f"Unable to reach GitHub ({e.reason}).") from e
 
 
 def update_config_constants(config):
@@ -654,7 +673,7 @@ def update_config_constants(config):
 	global SC4MP_LAUNCHRESH
 	global SC4MP_CUSTOMPATH
 
-	SC4MP_LAUNCHPATH = config['STORAGE']['storage_path']
+	SC4MP_LAUNCHPATH = Path(os.path.abspath(config['STORAGE']['storage_path']))
 	SC4MP_LAUNCHRESW = config['SC4']['resw']
 	SC4MP_LAUNCHRESH = config['SC4']['resh']
 	SC4MP_CUSTOMPATH = config['SC4']['game_path']
@@ -670,6 +689,7 @@ def create_subdirectories() -> None:
 		Path("_Configs"),
 		Path("_Database"),
 		Path("_Salvage"),
+		Path("_Offline"),
 		Path("_Temp"),
 		Path("_Temp") / "ServerList",
 		Path("Plugins"),
@@ -678,10 +698,6 @@ def create_subdirectories() -> None:
 		Path("Plugins") / "server",
 		Path("Regions")
 	] #"SC4MPBackups", os.path.join("_Cache","Plugins"), os.path.join("_Cache","Regions")]
-
-	# Update old directory names
-	#if (os.path.exists(os.path.join(SC4MP_LAUNCHPATH, "_Profiles"))):
-	#	os.rename(os.path.join(SC4MP_LAUNCHPATH, "_Database"), os.path.join(SC4MP_LAUNCHPATH, "_Database"))
 
 	# Create new directories
 	launchdir = Path(SC4MP_LAUNCHPATH)
@@ -694,16 +710,25 @@ def create_subdirectories() -> None:
 			raise ClientException("Failed to create SC4MP subdirectories.\n\n" + str(e)) from e
 
 	# Create notice files
-	with open(launchdir / "_Cache" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete if you want to save disk space. You can also delete them in the launcher in the storage settings.")
-	with open(launchdir / "_Configs" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete, but some of your in-game settings may change if you do.")
-	with open(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___", "w") as file:
-		file.write("These files are OK to delete if you want to save disk space. Don't do it while the launcher is running though.")
-	with open(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___", "w") as file:
-		file.write("Deleting these files can cause you to lose access to your claims in servers you've joined. Only delete them if you know what you're doing.\n\nSharing these files with someone else will let that person access all your claims and mess with your cities. Don't do it!")
-	with open(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___", "w") as file:
-		file.write("Deleting these files will make you unable to restore the salvaged savegames stored here. If you don't care about that, then go ahead and delete them.")
+	with open(launchdir / "_Cache" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the files the launcher downloaded from servers, so it doesn't have to download them again.\n\nIt's safe to delete these files if you want to save disk space. You can also clear the cache in the launcher's storage settings.")
+	with open(launchdir / "_Configs" / "_README.txt", "w") as file:
+		file.write("This folder holds the SimCity 4 settings you use on each server, which the launcher puts back when you join it.\n\nIt's safe to delete these files, but some of your in-game settings may change if you do.")
+	with open(launchdir / "_Temp" / "_README.txt", "w") as file:
+		file.write("This folder holds temporary files.\n\nIt's safe to delete these files if you want to save disk space, but not while the launcher is running.")
+	with open(launchdir / "_Database" / "_README.txt", "w") as file:
+		file.write("This folder holds what the launcher knows about the servers you've joined, including the login details that show those servers it's you.\n\nIt's not safe to delete. Without these files, you can lose access to the cities you've claimed on those servers.\n\nDon't share these files with anyone. They would let that person log in as you and change your cities.")
+	with open(launchdir / "_Salvage" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the cities you saved on servers. Each copy is deleted as soon as the server accepts the save, so the ones left here are from saves that failed. The next time you join that server, the latest of them is put in the Downloads region, so you can get your city back.\n\nIt's safe to delete these files if you don't need those cities anymore.")
+	with open(launchdir / "_Offline" / "_README.txt", "w") as file:
+		file.write("This folder holds copies of the regions of each server you've played on or exported regions from, so you can export them from the server browser, even after a server goes offline.\n\nIt's safe to delete these files, but then you won't be able to export those regions.")
+
+	# Replaced by the readme files above
+	(launchdir / "_Cache" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Configs" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
+	(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___").unlink(missing_ok=True)
+	(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___").unlink(missing_ok=True)
 
 
 def load_database():
@@ -836,10 +861,6 @@ def get_sc4_path() -> Optional[Path]:
 
 		]
 
-	# for possible_path in possible_paths:
-	# 	if possible_path.is_file():
-	# 		print(possible_path)
-
 	# Return the FIRST path that exists in the list
 	for possible_path in possible_paths:
 		if possible_path.is_file():
@@ -849,8 +870,8 @@ def get_sc4_path() -> Optional[Path]:
 	return None
 
 
-def start_sc4():
-	"""Attempts to find the install path of SimCity 4 and launches the game with custom launch parameters if found."""
+def start_sc4(bridge_port=None):
+	"""Attempts to find the install path of SimCity 4 and launches the game with custom launch parameters if found. `bridge_port` is passed to the SC4MP DLL, so it can connect to the game monitor (see `GameBridge`)."""
 
 	print("Starting SimCity 4...")
 
@@ -860,12 +881,14 @@ def start_sc4():
 	sc4mp_game_exit_ovveride = False
 
 	# Check if SC4 is already running
-	try:
-		if process_exists("simcity 4.exe"):
-			show_error("SimCity 4 is already running!")
-			return
-	except Exception as e:
-		show_error(e, no_ui=True)
+	#  -> unless more than one launcher is allowed
+	if not sc4mp_allow_multiple:
+		try:
+			if process_exists("simcity 4.exe"):
+				show_error("SimCity 4 is already running!")
+				return
+		except Exception as e:
+			show_error(e, no_ui=True)
 
 	# Get path to SC4 using a list of possible paths
 	path = get_sc4_path()
@@ -900,6 +923,8 @@ def start_sc4():
 		arguments.append('-f')
 	else:
 		arguments.append('-w')
+	if sc4mp_allow_multiple:
+		arguments.append('-AllowMultipleInstances')  # otherwise the game quits if another copy is running
 	arguments.extend(sc4mp_config["SC4"]["additional_properties"].split())  # assumes that properties do not have spaces
 
 	# `True` if the game is installed using Steam
@@ -919,6 +944,8 @@ def start_sc4():
 
 		# Launch the game
 		print(f"- using Steam browser protocol ('{command}').")
+		if bridge_port is not None:
+			print("[WARNING] The game can't be passed environment variables through Steam, so the SC4MP DLL won't connect to the launcher.")
 		try:
 			steam_launch = webbrowser.open(command)
 			if not steam_launch:
@@ -932,13 +959,18 @@ def start_sc4():
 		# Regular command
 		command = ' '.join(arguments)
 
+		# Tell the SC4MP DLL where to connect
+		env = None
+		if bridge_port is not None:
+			env = dict(os.environ, SC4MP_BRIDGE_PORT=str(bridge_port))
+
 		# Launch the game from its own folder, like its shortcut does (some DLL plugins use relative paths, e.g. SC4Fix writes "SC4Fix.log" to the working directory)
 		print(f"- launching directly ('{command}').")
 		try:
 			if is_windows():
-				subprocess.run(command, executable=arguments[0], cwd=path.parent) 			# `subprocess.run(arguments)` won't work on Windows for some unknowable reason; `executable` stops Windows guessing where the exe path ends
+				subprocess.run(command, executable=arguments[0], cwd=path.parent, env=env) 			# `subprocess.run(arguments)` won't work on Windows for some unknowable reason; `executable` stops Windows guessing where the exe path ends
 			else:
-				subprocess.run(arguments, cwd=path.parent)  			# on Linux, the first String passed as argument must be a file that exists
+				subprocess.run(arguments, cwd=path.parent, env=env)  			# on Linux, the first String passed as argument must be a file that exists
 		except PermissionError as e:
 			show_error(f"The launcher does not have the necessary privileges to launch SimCity 4. Try running the SC4MP Launcher as administrator.")
 
@@ -979,6 +1011,24 @@ def start_sc4():
 	print("SimCity 4 closed.")
 
 
+def uses_steam_browser_protocol() -> bool:
+	"""Whether `start_sc4` will start the game through Steam's browser protocol."""
+
+	setting = sc4mp_config["SC4"]["use_steam_browser_protocol"]
+	if setting == 2:
+		return True
+	if setting == 1:
+		path = get_sc4_path()
+		return path is not None and is_steam_sc4(path)
+	return False
+
+
+def uses_legacy_game_monitor() -> bool:
+	"""Whether the legacy game monitor is used instead of the SC4MP DLL: when the player chose it, or when the game is started through Steam, which can't pass the DLL the launcher's port."""
+
+	return sc4mp_config["GENERAL"]["legacy_game_monitor"] or uses_steam_browser_protocol()
+
+
 def is_steam_sc4(path: Path):
 
 	#COMMON_STEAM_FILES = ["Steam.dll", "steam_api.dll", "steam_api64.dll", "steam_appid.txt", "steamclient.dll", "steamclient64.dll"]
@@ -1015,15 +1065,20 @@ def random_string(length):
 
 
 def purge_directory(directory: Path, recursive=True) -> None:
-	"""Deletes all files and subdirectories of a directory"""
+	"""Deletes all files and subdirectories of a directory. Files something else deletes meanwhile (eg. a loader that was cancelled but is still finishing) are skipped."""
+
+	def ignore_missing(function, path, exc_info):
+		if not issubclass(exc_info[0], FileNotFoundError):
+			raise exc_info[1]
+
 	for path in directory.iterdir():
 		for attempt in range(5):	# retry, since another process (e.g. OneDrive or antivirus) may only be using the file briefly
 			try:
 				if path.is_file():
-					path.unlink()
+					path.unlink(missing_ok=True)
 				elif path.is_dir():
 					if recursive:
-						shutil.rmtree(path)
+						shutil.rmtree(path, onerror=ignore_missing)
 				break
 			except PermissionError as e:
 				if attempt == 4:
@@ -1232,9 +1287,6 @@ def region_open(region) -> bool:
 	"""Checks if a given region is open in SC4."""
 	return region == get_last_region_name()
 
-	#cfg_path = get_sc4_cfg_path()
-	#return b"\x00" + region.encode() + b"\x00" in DBPF(cfg_path, error_callback=show_error).decompress_subfile("a9dd6e06").read()
-
 
 def refresh_region_open() -> bool:
 	"""Checks if the refresh region is open in SC4"""
@@ -1262,6 +1314,315 @@ def prep_region_config(path):
 	except Exception as e:
 
 		raise ClientException(f"Failed to prepare region config at {path}.") from e
+
+
+def get_offline_regions_path(server_id: str) -> Path:
+	"""Returns the path to the local copy of a server's regions (see `update_offline_regions`)."""
+	return Path(SC4MP_LAUNCHPATH) / "_Offline" / sanitize_directory_name(server_id)
+
+
+def load_offline_regions_info(server_id: str) -> dict:
+	"""Returns the note kept with the local copy of a server's regions (server name, address, when it was last synced and its files), or an empty dictionary if there's no copy."""
+	return load_json(get_offline_regions_path(server_id) / "offline.json")
+
+
+def has_offline_regions(server_id: str) -> bool:
+	"""Whether there's a local copy of a server's regions that can be exported."""
+	return (get_offline_regions_path(server_id) / "offline.json").exists()
+
+
+def get_offline_regions_lock(server_id: str) -> th.RLock:
+	"""Returns the lock for the local copy of a server's regions (see `update_offline_regions`)."""
+
+	with sc4mp_offline_regions_locks_lock:
+		return sc4mp_offline_regions_locks.setdefault(server_id, th.RLock())
+
+
+def can_sync_offline_regions(server: Server) -> bool:
+	"""Whether the player can download a server's regions to export them: it's online, and if it's private, they've joined it (and have its password, if it has one)."""
+
+	if "Offline" in server.categories:
+		return False
+
+	if not server.private:
+		return True
+
+	if "user_id" not in sc4mp_servers_database.get(server.server_id, {}):
+		return False
+
+	if server.password_enabled and not server.password:
+		return False
+
+	return True
+
+
+def can_export_regions(server: Server) -> bool:
+	"""Whether the Export button is enabled for a server: its regions can be synced, or there's a copy of them."""
+	return can_sync_offline_regions(server) or has_offline_regions(server.server_id)
+
+
+def update_offline_regions(server: Server, file_table: list, complete=False, force=False, progress=None) -> bool:
+	"""Updates the local copy of the regions of a server the player plays on, so they can still be exported if the server goes offline. `file_table` lists files (md5, size, relative path) as they are now in the `Regions` folder of the launch directory. If `complete` (after joining or refreshing), files that aren't listed are deleted from the copy, except for regions the server doesn't have anymore, which are kept. If `force` (when exporting), the copy is updated even if the setting is off or the player is a guest. `progress` is called with the bytes linked or copied so far. Errors are only logged, since a failed copy shouldn't stop the player from playing. Returns whether the copy was updated."""
+
+	if not force:
+
+		if not sc4mp_config["STORAGE"]["offline_regions"]:
+			return False
+
+		# Not for guests, whose cities aren't saved (the same check as the game monitor's)
+		if bool(server.guest) or server.password == "":
+			return False
+
+	# One at a time. Exporting waits, but joining and the game monitor don't, since the export's sync downloads their files anyway
+	lock = get_offline_regions_lock(server.server_id)
+	if not lock.acquire(blocking=force):
+		print("[WARNING] Not updating the offline regions, since they're being updated already.")
+		return False
+
+	print("Updating the offline regions...")
+
+	offline_path = get_offline_regions_path(server.server_id)
+	offline_regions_path = offline_path / "Regions"
+	regions_path = Path(SC4MP_LAUNCHPATH) / "Regions"
+	cache_path = Path(SC4MP_LAUNCHPATH) / "_Cache"
+
+	info = load_offline_regions_info(server.server_id)
+	files = info.get("files", {})
+	regions = info.get("regions", {})
+	failed = False
+	stopped = False	# by `progress` (an export window closed), so what was copied is kept for the next try
+
+	try:
+
+		# Only the files that changed since the copy was last updated
+		updates = []
+		copy_size = 0
+		for checksum, filesize, relpath in file_table:
+			if files.get(relpath) == {"hashcode": checksum, "size": filesize} and (offline_regions_path / relpath).exists():
+				continue
+			updates.append((checksum, filesize, relpath))
+			cached_path = cache_path / sanitize_directory_name(checksum)
+			if not (cached_path.exists() and cached_path.stat().st_size == filesize):
+				copy_size += filesize
+
+		# Don't fill up the disk (files linked from the cache take no space)
+		free_space = shutil.disk_usage(SC4MP_LAUNCHPATH).free
+		if copy_size > 0 and copy_size + SC4MP_OFFLINE_REGIONS_FREE_SPACE > free_space:
+			print(f"[WARNING] Not enough disk space to update the offline regions ({format_filesize(copy_size)} needed, {format_filesize(free_space)} free).")
+			failed = True
+			return False
+
+		offline_regions_path.mkdir(parents=True, exist_ok=True)
+
+		size_updated = 0
+		for checksum, filesize, relpath in updates:
+
+			source = sanitize_relpath(regions_path, relpath)
+			destination = sanitize_relpath(offline_regions_path, relpath)
+			cached_path = cache_path / sanitize_directory_name(checksum)
+
+			# Write to a temporary file first, so a failed copy doesn't leave a broken file in the copy
+			destination.parent.mkdir(parents=True, exist_ok=True)
+			temp_path = destination.with_name(destination.name + ".tmp")
+			temp_path.unlink(missing_ok=True)
+
+			try:
+
+				# Hard link the cached file if there is one, so the copy takes no extra disk space. Cached files are never changed, only replaced, so this is safe.
+				# Only files SC4 never opens are linked (the copies in the launch directory, which SC4 writes to, are always copied)
+				linked = False
+				if cached_path.exists() and cached_path.stat().st_size == filesize:
+					try:
+						os.link(cached_path, temp_path)
+						linked = True
+					except OSError:
+						source = cached_path	# eg. the file system doesn't support hard links, so copy the cached file instead, since the launcher changes some files in the launch directory (eg. `region.ini`)
+
+				# Otherwise copy the file from the launch directory, checking it's still the version listed (SC4 may have changed it meanwhile)
+				if not linked:
+					if not source.exists():
+						continue	# eg. a file the player chose not to download
+					hash_md5 = hashlib.md5()
+					with source.open("rb") as rfile, temp_path.open("wb") as wfile:
+						for chunk in iter(lambda: rfile.read(SC4MP_BUFFER_SIZE * 256), b""):
+							hash_md5.update(chunk)
+							wfile.write(chunk)
+					if hash_md5.hexdigest() != checksum:
+						print(f'[WARNING] Not saving "{relpath}", since it changed while it was being copied.')
+						temp_path.unlink()
+						failed = True
+						continue
+
+				os.replace(temp_path, destination)
+
+			except Exception:
+				temp_path.unlink(missing_ok=True)
+				raise
+
+			files[relpath] = {"hashcode": checksum, "size": filesize}
+
+			size_updated += filesize
+			if progress is not None:
+				try:
+					progress(size_updated)
+				except Exception:
+					stopped = True
+					raise
+
+		# Delete files the server doesn't have anymore, and empty folders. Keep the regions the server removed, so they can still be exported, and note when they were removed
+		if complete:
+			relpaths = [entry[2] for entry in file_table]
+			server_regions = [relpath.split("/")[0] for relpath in relpaths if "/" in relpath]
+			for region in server_regions:
+				regions.setdefault(region, {}).pop("removed", None)
+			for path in get_fullpaths_recursively(offline_regions_path):
+				relpath = path.relative_to(offline_regions_path).as_posix()
+				if relpath in relpaths:
+					continue
+				if "/" in relpath and relpath.split("/")[0] not in server_regions:
+					regions.setdefault(relpath.split("/")[0], {}).setdefault("removed", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+					continue
+				path.unlink()
+				files.pop(relpath, None)
+			for path in sorted(offline_regions_path.rglob("*"), reverse=True):
+				if path.is_dir() and not any(path.iterdir()):
+					path.rmdir()
+
+	except Exception as e:
+
+		failed = True
+		print(f"[WARNING] Unable to update the offline regions. {e}")
+
+	finally:
+
+		# Keep the note up to date with the files that were saved, even if some failed. If the first copy failed, delete what was copied, since it can't be exported anyway (unless it was stopped, so the next try goes on from there)
+		try:
+			if failed and "last_synced" not in info and not stopped:
+				shutil.rmtree(offline_path, ignore_errors=True)
+			elif offline_regions_path.exists():
+				info["server_id"] = server.server_id
+				info["server_name"] = server.server_name
+				info["host"] = server.host
+				info["port"] = server.port
+				if not failed:
+					info["last_synced"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+				info["files"] = files
+				info["regions"] = regions
+				update_json(offline_path / "offline.json", info)
+		except Exception as e:
+			print(f"[WARNING] Unable to update the offline regions. {e}")
+
+		lock.release()
+
+	return not failed
+
+
+def sync_offline_regions(server: Server, progress=None, waiting=None) -> None:
+	"""Brings the local copy of a server's regions up to date with the server before exporting them, downloading only the files that changed. Raises an exception if it couldn't. `progress` is called with the bytes of the files that changed downloaded or copied so far, and in all. `waiting` is called if it has to wait for another update of the copy to finish first."""
+
+	# One at a time, also with the game monitor's updates
+	lock = get_offline_regions_lock(server.server_id)
+	if lock.acquire(blocking=False):
+		lock.release()
+	else:
+		print("Waiting for the offline regions to finish updating...")
+		if waiting is not None:
+			waiting()
+	with lock:
+
+		print("Synchronizing the offline regions...")
+
+		# Private servers only send their regions to their mayors
+		if server.private:
+			server.authenticate()
+
+		with server.socket() as s:
+			file_table = s.regions_table()
+
+		offline_path = get_offline_regions_path(server.server_id)
+		offline_regions_path = offline_path / "Regions"
+		cache_path = Path(SC4MP_LAUNCHPATH) / "_Cache"
+
+		info = load_offline_regions_info(server.server_id)
+		files = info.get("files", {})
+
+		# Only the files that changed and aren't cached (`update_offline_regions` links the cached ones)
+		downloads = []
+		total_size = 0	# of the files that changed, downloaded or cached, for the progress bar
+		for checksum, filesize, relpath in file_table:
+			if files.get(relpath) == {"hashcode": checksum, "size": filesize} and (offline_regions_path / relpath).exists():
+				continue
+			total_size += filesize
+			cached_path = cache_path / sanitize_directory_name(checksum)
+			if cached_path.exists() and cached_path.stat().st_size == filesize:
+				continue
+			downloads.append([checksum, filesize, relpath])
+
+		# Report the start, which also stops here if the export window was closed while this waited for the lock or the file table
+		if progress is not None:
+			progress(0, total_size)
+
+		# Don't fill up the disk
+		download_size = sum(entry[1] for entry in downloads)
+		free_space = shutil.disk_usage(SC4MP_LAUNCHPATH).free
+		if download_size > 0 and download_size + SC4MP_OFFLINE_REGIONS_FREE_SPACE > free_space:
+			raise ClientException(f"Not enough disk space to sync the regions ({format_filesize(download_size)} needed, {format_filesize(free_space)} free).")
+
+		# Download them into the cache, as joining does, so the next join doesn't download them again, and link each one into the copy right away (before the cache can evict it). Written to temporary files first, so a failed download doesn't leave a broken file
+		size_downloaded = 0
+		try:
+			if downloads:
+				cache_size = directory_size(cache_path)	# measured once, as joining does
+				with server.socket() as s:
+					for checksum, filesize, relpath, chunks in s.regions_data(downloads):
+
+						cached_path = cache_path / sanitize_directory_name(checksum)
+						cached_temp_path = cached_path.with_name(cached_path.name + ".tmp")
+						destination = sanitize_relpath(offline_regions_path, relpath)
+						destination.parent.mkdir(parents=True, exist_ok=True)
+						temp_path = destination.with_name(destination.name + ".tmp")
+
+						# Make room in the cache, as joining does
+						if cached_path.exists():
+							cache_size -= cached_path.stat().st_size
+						cached_path.unlink(missing_ok=True)
+						while any(cache_path.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+							random_cache = random.choice(list(cache_path.iterdir()))
+							cache_size -= random_cache.stat().st_size
+							random_cache.unlink()
+						cache_size += filesize
+
+						try:
+							with cached_temp_path.open("wb") as file:
+								for chunk in chunks:
+									file.write(chunk)
+									size_downloaded += len(chunk)
+									if progress is not None:
+										progress(size_downloaded, total_size)
+							cached_temp_path.replace(cached_path)	# only cache the file once its checksum has been verified
+							temp_path.unlink(missing_ok=True)
+							try:
+								os.link(cached_path, temp_path)
+							except OSError:
+								shutil.copyfile(cached_path, temp_path)	# eg. the file system doesn't support hard links
+							os.replace(temp_path, destination)
+						except Exception:
+							cached_temp_path.unlink(missing_ok=True)
+							temp_path.unlink(missing_ok=True)
+							raise
+
+						files[relpath] = {"hashcode": checksum, "size": filesize}
+		finally:
+			if downloads and offline_regions_path.exists():
+				info["files"] = files
+				update_json(offline_path / "offline.json", info)
+
+		# Link the cached files, delete the files the server doesn't have anymore, and note when the copy was synced
+		update_progress = None
+		if progress is not None:
+			update_progress = lambda size_updated: progress(size_downloaded + size_updated, total_size)
+		if not update_offline_regions(server, file_table, complete=True, force=True, progress=update_progress):
+			raise ClientException("Unable to update the offline regions. See the log for details.")
 
 
 def format_download_size(size):
@@ -1396,7 +1757,6 @@ def window_open(image_name):
     """
 
     pids = get_image_pids(image_name)
-    # print(f"PIDs for {image_name}: {pids}")  # Debugging
 
     if not pids:
         return False  # No matching processes found
@@ -1443,6 +1803,8 @@ class Server:
 		self.password = None
 		self.user_id = None
 		self.guest = None
+		self.chat_enabled = False
+		self.guest_chat = False
 
 		self.categories = ["All"]
 		if self.host == SC4MP_SERVERS_DOMAIN:
@@ -1482,6 +1844,8 @@ class Server:
 		self.password_enabled = server_info["password_enabled"] #self.request("password_enabled") == "y"
 		self.private = server_info["private"] #self.request("private") == "y"
 		self.user_plugins_enabled = server_info["user_plugins_enabled"] #self.request("user_plugins_enabled") == "y"
+		self.chat_enabled = server_info.get("chat_enabled", False)	# servers without chat don't send it
+		self.guest_chat = server_info.get("guest_chat", False)	# whether guests can chat, which older servers don't send
 		try:
 			self.claim_duration = server_info["claim_duration"]
 			self.max_region_claims = server_info["max_region_claims"]
@@ -1690,6 +2054,8 @@ class Server:
 								raise ClientException("Connection cancelled.")
 						else:
 							raise ClientException("Invalid token.") #"Authentication error."
+					else:
+						self.user_id = user_id	# as if the warning was accepted
 		else:
 			self.user_id = user_id
 
@@ -1838,6 +2204,18 @@ class ServerList(th.Thread):
 			for delete_server_id in delete_server_ids:
 				sc4mp_servers_database.pop(delete_server_id)
 
+			# Fetch the servers the player joined first, the most recent first (servers joined before this was recorded come after)
+			joined_servers = []
+			for server_entry in list(sc4mp_servers_database.values()):
+				if "last_connected" in server_entry or server_entry.get("user_id", None) != None:
+					joined_servers.append((server_entry.get("last_connected", ""), (server_entry["host"], server_entry["port"])))
+			joined_servers.sort(reverse=True)
+			self.unfetched_servers = [server for last_connected, server in joined_servers] + self.unfetched_servers
+
+			# But the official servers before them, by their hostname, so they're listed (and shown) as official even if the player joined them by IP address
+			official_servers = [server for server in SC4MP_SERVERS if server[0] == SC4MP_SERVERS_DOMAIN]
+			self.unfetched_servers = official_servers + [server for server in self.unfetched_servers if server not in official_servers]
+
 			if self.kill != None:
 				self.kill.end = True
 				while not self.kill.ended:
@@ -1860,6 +2238,7 @@ class ServerList(th.Thread):
 					if server_id == "" or server_id not in self.servers.keys():
 						self.ui.connect_button['state'] = tk.DISABLED
 						self.ui.details_button['state'] = tk.DISABLED
+						self.ui.export_button['state'] = tk.DISABLED
 						self.ui.address_label["text"] = ""
 						self.ui.description_label["text"] = ""
 						self.ui.url_label["text"] = ""
@@ -1873,6 +2252,11 @@ class ServerList(th.Thread):
 							self.ui.address_label["text"] = self.servers[server_id].host + ":" + str(self.servers[server_id].port)
 							self.ui.address_label["fg"] = "gray"
 							self.ui.details_button['state'] = tk.NORMAL
+						# Online servers are synced before exporting, offline ones need a copy
+						if can_export_regions(self.servers[server_id]):
+							self.ui.export_button['state'] = tk.NORMAL
+						else:
+							self.ui.export_button['state'] = tk.DISABLED
 						self.ui.description_label["text"] = self.servers[server_id].server_description
 						self.ui.url_label["text"] = self.servers[server_id].server_url
 
@@ -1946,7 +2330,6 @@ class ServerList(th.Thread):
 					#if len(filter) > 0:
 					try:
 						category, search_terms = self.filters(filter)
-						#print("Filtering by \"" + category + "\" and " + str(search_terms) + "...")
 						if category == "History":
 							self.ui.tree['displaycolumns'] = ("#1", "#2", "#3", "#4", "#6")
 							#self.ui.tree.column("#5", width=0)
@@ -1972,15 +2355,9 @@ class ServerList(th.Thread):
 								#self.ui.tree.reattach(server_id, self.ui.tree.parent(server_id), self.in_order_index(self.servers[server_id]))
 					except Exception as e:
 						show_error("An error occurred while filtering the server list.", no_ui=True)
-					#elif len(self.hidden_servers) > 0:
-					#	server_ids = self.hidden_servers
-					#	for server_id in server_ids:
-					#		self.hidden_servers.remove(server_id)
-					#		#self.ui.tree.reattach(server_id, self.ui.tree.parent(server_id), self.in_order_index(self.servers[server_id]))
 
 					# Sort the tree
 					if not self.sorted():
-						#print("Sorting...")
 						server_ids = self.ui.tree.get_children()
 						for index in range(len(server_ids) - 1):
 							server_a_id = server_ids[index]
@@ -1989,13 +2366,6 @@ class ServerList(th.Thread):
 							server_b = self.servers[server_b_id]
 							if not self.in_order(server_a, server_b):
 								self.ui.tree.move(server_b_id, self.ui.tree.parent(server_b_id), index)
-						"""server_indices = dict()
-						for server_id in server_ids:
-							server_indices[server_id] = server_ids.index(server_id)
-						self.sort(server_indices)
-						for server_id in server_ids:
-							if (not server_id in self.hidden_servers):
-								self.ui.tree.move(server_id, self.ui.tree.parent(server_id), server_indices[server_id])"""
 
 					# Update the tree
 					server_ids = self.ui.tree.get_children()
@@ -2035,6 +2405,10 @@ class ServerList(th.Thread):
 				self.ended = True
 			except Exception:
 				pass
+
+			# The launcher is closing, so its window is gone
+			if sc4mp_shutting_down:
+				return
 
 			show_error(f"An error occurred while fetching servers.\n\n{e}") #, no_ui=True)
 
@@ -2449,11 +2823,6 @@ class ServerFetcher(th.Thread):
 						self.server.stat_actual_download = sc4mp_servers_database[self.server.server_id]["stat_actual_download"]
 					except Exception:
 						pass
-					#else:
-					#	try:
-					#		self.server.stat_ping = sc4mp_servers_database[self.server.server_id]["stat_ping"]
-					#	except Exception:
-					#		pass
 
 				#print("- adding server to server list...")
 
@@ -2532,7 +2901,6 @@ class ServerPinger(th.Thread):
 			while not self.parent.end:
 				time.sleep(len(self.parent.servers) + 1)
 				if not self.parent.pause:
-					#print(f"Pinging {self.server.host}:{self.server.port}")
 					ping = self.server.ping()
 					if ping != None:
 						self.server.stat_ping = ping #int((self.server.stat_ping + ping) / 2)
@@ -2554,6 +2922,9 @@ class ServerLoader(th.Thread):
 
 		self.ui = ui
 		self.server: Server = server
+
+		self.cancelled = False	# the player closed the loading window
+		self.loaded = False	# done loading and launching the game, which closing the window no longer stops
 
 		self.setDaemon(True)
 
@@ -2643,6 +3014,7 @@ class ServerLoader(th.Thread):
 					self.prep_config()
 
 				self.report("", "Launching SC4...")
+				self.loaded = True
 
 				loading_end = time.time()
 
@@ -2670,6 +3042,10 @@ class ServerLoader(th.Thread):
 				sc4mp_config.update()
 
 				self.server.categories.append("History")
+
+				# Remember when the player joined, so the server browser fetches this server first
+				if self.server.server_id in sc4mp_servers_database:
+					sc4mp_servers_database[self.server.server_id]["last_connected"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 				game_monitor = GameMonitor(self.server)
 				game_monitor.start()
@@ -2714,7 +3090,16 @@ class ServerLoader(th.Thread):
 			show_error(f"An unexpected error occurred in the server loader thread.\n\n{e}")
 
 
+	def check_cancelled(self):
+		"""Stops loading if the player closed the loading window."""
+
+		if self.cancelled:
+			raise ClientException("Connection cancelled.")
+
+
 	def report(self, prefix, text):
+
+		self.check_cancelled()
 
 		if self.ui != None:
 			self.ui.label['text'] = text
@@ -2728,6 +3113,8 @@ class ServerLoader(th.Thread):
 
 
 	def report_progress(self, text, value, maximum):
+
+		self.check_cancelled()
 
 		if self.ui != None:
 			self.ui.label['text'] = text
@@ -2772,6 +3159,8 @@ class ServerLoader(th.Thread):
 				if self.server.password != "":
 					self.server.authenticate()
 				break
+			except RefusedException as e:
+				raise ClientException(str(e)) from e	# eg. banned, or too many accounts on one IP address
 			except (NetworkException, socket.error, socket.timeout) as e:
 				self.connection_failed_retrying(e)
 
@@ -2890,7 +3279,6 @@ class ServerLoader(th.Thread):
 
 						# If the destination file is a link, or the md5's match, continue to the next iteration of the loop
 						if os.path.islink(dest) or md5(src) == md5(dest):
-							#print(f'- verified "{dest}"')
 							continue
 
 						# If the md5's don't match, delete the destination file
@@ -2942,6 +3330,10 @@ class ServerLoader(th.Thread):
 				with self.server.socket() as s:
 					file_table = s.file_table(target)
 
+				# For the local copy of the regions (see `update_offline_regions`)
+				if target == "regions":
+					self.regions_file_table = file_table
+
 				# Get total download size
 				size = sum([entry[1] for entry in file_table])
 
@@ -2957,6 +3349,8 @@ class ServerLoader(th.Thread):
 				# Prune file table as necessary
 				ft = []
 				for entry in file_table:
+
+					self.check_cancelled()
 
 					# Get necessary values from entry
 					checksum = sanitize_directory_name(entry[0])
@@ -2976,7 +3370,7 @@ class ServerLoader(th.Thread):
 									continue
 								else:
 									raise ClientException("Connection cancelled.")
-						else:
+						elif relpath.suffix.lower() in SC4MP_RISKY_FILE_EXTENSIONS:
 							print(f"[WARNING] Downloading risky file: \"{relpath.name}\"")
 
 					# For DLL plugins
@@ -3036,10 +3430,16 @@ class ServerLoader(th.Thread):
 				old_eta = None
 				old_eta_display_time = download_start_time + 2
 
+				# Measure the cache once, rather than before every file, since it can hold thousands of files
+				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				cache_size = directory_size(cache_directory)
+
 				# Receive files
 				with self.server.socket() as s:
 
 					for entry in s.file_table_data(target, file_table):
+
+						self.check_cancelled()
 
 						# Get necessary values from entry
 						checksum = sanitize_directory_name(entry[0])
@@ -3069,18 +3469,22 @@ class ServerLoader(th.Thread):
 						d.unlink(missing_ok=True)
 
 						# Delete the cache file if it exists
+						if t.exists():
+							cache_size -= t.stat().st_size
 						t.unlink(missing_ok=True)
 
 						# Delete cache files if cache too large to accomadate the new cache file
-						cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
-						while any(cache_directory.iterdir()) and directory_size(cache_directory) > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+						while any(cache_directory.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
 							random_cache = random.choice(list(cache_directory.iterdir()))
+							cache_size -= random_cache.stat().st_size
 							random_cache.unlink()
+						cache_size += filesize
 
 						# Receive the file. Write to both the destination and cache
 						filesize_read = 0
 						with d.open("wb") as dest, t.with_name(t.name + ".tmp").open("wb") as cache:
 							for chunk in chunks:
+								self.check_cancelled()
 								for file in [dest, cache]:
 									file.write(chunk)
 								filesize_read += len(chunk)
@@ -3113,6 +3517,10 @@ class ServerLoader(th.Thread):
 				self.report_progress(f"Synchronizing {target}... (100%)", 100, 100)
 
 				break
+
+			except RefusedException as e:
+
+				raise ClientException(str(e)) from e	# eg. the password is needed on a private server
 
 			except (NetworkException, socket.error, socket.timeout) as e:
 
@@ -3162,6 +3570,9 @@ class ServerLoader(th.Thread):
 		for default_plugin_file_name in [
 			"sc4-fix.dll",
 			"sc4-fix-license.txt",
+			"sc4mp.dll",
+			"sc4mp-dll-ui.dat",
+			"sc4mp-third-party-notices.txt",
 			"sc4-thumbnail-fix.dll",
 			"sc4-thumbnail-fix-license.txt",
 			"sc4-thumbnail-fix-third-party-notices.txt",
@@ -3169,6 +3580,9 @@ class ServerLoader(th.Thread):
 			"sc4mp-local.dat",
 			"sc4mp-ui.dat",
 		]:
+			# The SC4MP DLL isn't used with the legacy game monitor
+			if default_plugin_file_name in ("sc4mp.dll", "sc4mp-dll-ui.dat", "sc4mp-third-party-notices.txt") and uses_legacy_game_monitor():
+				continue
 			try:
 				default_plugin_file_path = default_plugins_source / default_plugin_file_name
 				default_plugin_checksum = md5(default_plugin_file_path)
@@ -3197,11 +3611,14 @@ class ServerLoader(th.Thread):
 		# Path to regions directory
 		regions_directory = Path(SC4MP_LAUNCHPATH) / "Regions"
 
+		# Update the local copy of the regions first, so it gets the region configs as the server has them, before the "[SC4MP]" prefix is added below
+		update_offline_regions(self.server, self.regions_file_table, complete=True)
+
 		# Loop through the server regions, add them to the server regions instance variable and add prefixes to the region names in the region config files
 		for child in regions_directory.iterdir():
 			if child.is_dir():
 				self.server.regions.append(child)
-				config_path = regions_directory / child / "region.ini"
+				config_path = child / "region.ini"
 				prep_region_config(config_path)
 
 		# Create `Downloads` directory in the `Regions` folder
@@ -3296,12 +3713,29 @@ class ServerLoader(th.Thread):
 			time.sleep(1)
 
 
+class DealChanges(NamedTuple):
+	"""
+	The deals a neighbour made with the open city or cancelled (see `GameMonitor.get_deal_changes`).
+	"""
+
+	added: list[int]	# the types of the new deals, from the open city's side
+	removed: list[int]	# the types of the cancelled deals, from the open city's side
+	city_coords: tuple	# the open city's top left tile
+	city_size: int	# the open city's size in tiles (1, 2 or 4 across)
+	neighbor_size: int	# the neighbour's size in tiles
+
+
 class GameMonitor(th.Thread):
 
 
 	PING_INTERVAL = 15			# seconds between pings
+	CONNECTED_PING_INTERVAL = 60	# seconds between pings while the event listener is connected (so the server is reachable)
 	DOWNLOAD_RETRY_DELAY = 10	# seconds to wait before trying again when downloading cities saved by other mayors fails
 	SAVE_TIMEOUT = 60			# seconds to wait for SC4 to finish writing a save before pushing what it wrote
+	NEIGHBOR_REWRITE_TIME = 60	# seconds after a push in which SC4 may still be rewriting the neighbours of the city that was saved
+	DATE_SUBFILE = "2990c1e5"	# the savegame subfile with the simulation date, which only changes in the city the player saved
+	DATE_SUBFILE_DAY_FROM_END = 4	# where the day number is in it, counted from its end (it's the last 4 bytes)
+	SAVED_CITY_WAIT = 3			# seconds without SC4 writing a savegame after which it's taken to be done saving, when it has only written neighbours
 
 
 	def __init__(self, server):
@@ -3313,6 +3747,11 @@ class GameMonitor(th.Thread):
 		# Guests join with an empty password (`server.guest` is only set by the password dialog)
 		self.guest = bool(self.server.guest) or self.server.password == ""
 
+		# Guests get a user ID for the session on servers that let them chat, so the server can tell them apart and their own messages show as theirs
+		self.guest_chat = self.guest and self.server.chat_enabled and self.server.guest_chat
+		if self.guest_chat and self.server.user_id is None:
+			self.server.user_id = random_string(32)
+
 		# Cached md5's of savegames, by path, with the size and modification time they were computed for
 		self.city_hashcode_cache = {}
 
@@ -3322,14 +3761,57 @@ class GameMonitor(th.Thread):
 		# Savegames the player changed that couldn't be pushed (eg. the server was unreachable), so they aren't overwritten by downloads
 		self.unpushed_cities: set[Path] = set()
 
+		# The simulation dates of savegames when they last changed, by path, and the cities last pushed and when, to tell saved cities from neighbours SC4 rewrote
+		self.city_dates: dict[Path, bytes] = {}
+		self.pushed_dates: dict[Path, bytes] = {}	# the simulation dates of the player's saves the server took, by path, so a download never goes back in game time
+		self.last_pushed_cities: list[Path] = []
+		self.last_push_time = None
+		self.pushed_saved_path = None	# the savegame the SC4MP DLL last said the game saved, once it's been pushed
+
+		# Which copy of each city the game has, so the server knows what a push started from.
+		#
+		# Neighbours change each other's cities on the server (eg. a deal one makes is written into the other's savegame).
+		# Each push says which copy of the city the game had, by its md5. If that's the server's copy, the game has
+		# everything the server has, so whatever is missing from the push (eg. a deal) was removed by the mayor on purpose.
+		# If it's an older copy, the server keeps what the neighbours changed since, so nothing they did is lost.
+		#
+		#  -> loaded: the md5 of the copy the game has of each city, by `get_city_key`. It's the savegame the game loaded,
+		#   or the one the player last pushed, or the server's copy once the game confirmed it has it (see below).
+		#  -> synced: the md5 of the server's copy of the open city, after a neighbour changed it,
+		#   until the SC4MP DLL confirms the game has those changes too. Then it becomes the loaded one.
+		#  -> save base: the loaded ones when the game started saving, which the push of that save starts from,
+		#   since a confirmation can come while the push is under way.
+		self.loaded_hashcodes = {}
+		self.open_city_key = None	# the key (see `get_city_key`) of the city open in game
+		self.synced_hashcodes = {}
+		self.save_base_hashcodes = None
+		self.sent_synced_hashcode = None	# the last synced one the SC4MP DLL was asked to confirm, so it's only asked once
+		self.hashcodes_lock = th.Lock()	# the bridge thread changes these while a push may be finishing on this one
+		self.unsynced_regions = set()	# regions (in lower case) where a download failed since the game loaded the open city (see `is_open_region_downloaded`)
+
 		# Cities saved by other mayors that still need to be downloaded (`save` events), and whether to compare all savegames with the server's
 		self.pending_downloads: list[dict] = []
 		self.resync = False
 		self.download_retry_time = None
+		self.deferred_downloads: list[dict] = []	# downloads of the open city, held back until the game closes it (see `download_cities`)
+		self.save_start_time = None	# when the game last started saving
+
+		# The savegame of the city the game just loaded, until the player has been told what its neighbours did since it was saved
+		self.loaded_city_path = None
+
+		# Deals added to the open city live, by its region (in lower case), its tile and the neighbour's tile, as types from its side
+		self.live_deals: dict[tuple, set[int]] = {}
+
+		# The region view of each of the player's own cities as they last pushed or loaded it, by region (in lower case) and tile.
+		# The server writes what neighbours change into the player's cities, and auto-refresh downloads them,
+		# so the savegame on disk may already have deals the player hasn't been told about.
+		# Comparing with these tells which deals are news. Their deals are kept between launches (see `load_own_city_deals`).
+		self.own_city_views: dict[tuple, dict] = self.load_own_city_deals()
 
 		# Ping
 		self.ping = None
 		self.last_ping_time = None
+		self.disconnected = False	# whether the game was told the server is unreachable
 
 		# Used to detect when the player opens the refresh region (`cfg_hashcode` is the md5 of `SimCity 4.cfg`)
 		self.cfg_hashcode = None
@@ -3341,6 +3823,7 @@ class GameMonitor(th.Thread):
 		# For status window and overlay window
 		self.ui = None
 		self.overlay_ui = None
+		self.overlay_state = None
 
 		# If UI enabled (not commandline mode)
 		if sc4mp_ui is not None:
@@ -3353,8 +3836,12 @@ class GameMonitor(th.Thread):
 			else:
 				self.ui = GameMonitorUI(self)
 
+			# The SC4MP DLL shows the chat and the save status in game, unless the player chose the legacy game monitor (and overlay) instead
+			if not uses_legacy_game_monitor():
+				self.ui.withdraw()
+
 			# Create game overlay window if the game overlay is enabled (`1` is fullscreen-mode only; `2` is always enabled)
-			if (sc4mp_config["GENERAL"]["use_game_overlay"] == 1 and sc4mp_config["SC4"]["fullscreen"]) or sc4mp_config["GENERAL"]["use_game_overlay"] == 2:
+			elif (sc4mp_config["GENERAL"]["use_game_overlay"] == 1 and sc4mp_config["SC4"]["fullscreen"]) or sc4mp_config["GENERAL"]["use_game_overlay"] == 2:
 				self.overlay_ui = GameOverlayUI(self.ui, guest=self.guest)
 				if sc4mp_game_monitor_x > 0:
 					self.ui.withdraw()
@@ -3364,13 +3851,25 @@ class GameMonitor(th.Thread):
 			# Set window title to server name
 			self.ui.title(server.server_name)
 
+		# Listen for the SC4MP DLL before the game starts, so the game can be told where to connect (not with the legacy game monitor)
+		self.bridge = GameBridge(self)
+		bridge_port = None
+		if not uses_legacy_game_monitor():
+			self.bridge.start()
+			bridge_port = self.bridge.port
+
 		# Start the game launcher thread (starts the game)
-		self.game_launcher = GameLauncher()
+		self.game_launcher = GameLauncher(bridge_port)
 		self.game_launcher.start()
 
-		# Start the event listener (listens for events on the server)
+		# Chat messages already shown (recent messages are sent again when the event listener reconnects)
+		self.chat_messages = set()
+		self.chat_welcomed = False	# whether "You joined" and the message of the day were shown
+		self.chat_motd_last = False	# whether the last line in chat is the message of the day
+
+		# Start the event listener (listens for events on the server, eg. saves and chat messages)
 		self.event_listener = EventListener(self.server)
-		if not self.guest and sc4mp_config["GENERAL"]["auto_refresh"]:
+		if not self.guest or self.guest_chat:
 			self.event_listener.start()
 
 		# Thread shutsdown when this is set to `True`
@@ -3401,15 +3900,21 @@ class GameMonitor(th.Thread):
 					if not self.guest:
 						self.push_cities()
 
+					# Before downloading, since a deal downloaded in the same pass is told about as it's downloaded, and would be told about again as one the loaded city's neighbour has
+					self.show_loaded_neighbor_changes()
+
 					self.download_cities()
+
+					self.update_chat()
 
 					# Break the loop the iteration after the game closes
 					if game_closed:
 						break
 					game_closed = not self.game_launcher.game_running
 
-					# Wait
-					time.sleep(1)
+					# Wait, but check the savegames right away if the game says it saved
+					if self.bridge.saved.wait(1):
+						self.bridge.saved.clear()
 
 					self.check_refresh()
 
@@ -3430,6 +3935,7 @@ class GameMonitor(th.Thread):
 		finally:
 
 			self.event_listener.stop()
+			self.bridge.stop()
 
 
 	def welcome(self):
@@ -3438,6 +3944,7 @@ class GameMonitor(th.Thread):
 			self.report_quietly("Welcome, you've joined as a guest.")
 		else:
 			self.report_quietly("Welcome, start a city and save to claim a tile.")
+		self.set_connected_state()
 
 		# Show server description in UI (only for the legacy status window)
 		if sc4mp_ui and not SC4MP_LAUNCHERMAP_ENABLED:
@@ -3447,9 +3954,13 @@ class GameMonitor(th.Thread):
 
 
 	def update_ping(self):
-		"""Pings the server every `PING_INTERVAL` seconds (every loop while disconnected) and shows the ping in the UI."""
+		"""Pings the server every `PING_INTERVAL` seconds (every loop while disconnected, and every `CONNECTED_PING_INTERVAL` seconds while the event listener is connected, since each ping counts toward the server's request limit) and shows the ping in the UI."""
 
-		if self.last_ping_time is not None and time.time() - self.last_ping_time < self.PING_INTERVAL:
+		interval = self.PING_INTERVAL
+		if self.event_listener.connected():
+			interval = self.CONNECTED_PING_INTERVAL
+
+		if self.last_ping_time is not None and time.time() - self.last_ping_time < interval:
 			return
 
 		self.ping = self.server.ping()
@@ -3460,6 +3971,9 @@ class GameMonitor(th.Thread):
 			if self.ui != None:
 				self.ui.ping_frame.right['text'] = "Disconnected"
 				self.ui.ping_frame.right['fg'] = "red"
+			if not self.disconnected:
+				self.disconnected = True
+				self.bridge.status("disconnected")
 
 		# If the server is responsive, display the ping in the ui
 		else:
@@ -3467,14 +3981,31 @@ class GameMonitor(th.Thread):
 				self.ui.ping_frame.right['text'] = f"{self.ping}ms"
 				self.ui.ping_frame.right['fg'] = "gray"
 			self.last_ping_time = time.time()
+			if self.disconnected:
+				self.disconnected = False
+				self.set_connected_state()
 
 
 	def push_cities(self):
 		"""Pushes new and modified savegames to the server."""
 
+		previous_cities = dict(self.cities)
+		check_time = time.time()
+
+		# The save status before "Saving...", to show again if SC4 only rewrote neighbours
+		previous_status = self.get_status()
+
 		save_city_paths = self.get_modified_cities()
 
 		if not save_city_paths:
+			return
+
+		# SC4 also rewrites the neighbouring cities, so only push the ones whose simulation date changed
+		save_city_paths = self.get_saved_cities(previous_cities, check_time, save_city_paths)
+
+		if not save_city_paths:
+			self.bridge.progress("")	# nothing to push after all, so the "Saving..." line in the game's chat goes again
+			self.set_status(previous_status)
 			return
 
 		# Push them. If errors occur, log them in the console and display a warning
@@ -3483,6 +4014,7 @@ class GameMonitor(th.Thread):
 		while True:
 			try:
 				self.report("", "Saving...")
+				self.bridge.progress("Saving...")	# the last line of the game's chat while the push lasts, followed by the result
 				self.set_overlay_state('saving')
 				self.save(save_city_paths)
 				self.unpushed_cities.difference_update(save_city_paths)	# pushed (or rejected by the server, in which case they're salvaged)
@@ -3497,13 +4029,172 @@ class GameMonitor(th.Thread):
 			tries += 1
 			for count in range(5):
 				self.report("[WARNING] ", f"Connection failed. Retrying {5 - count}...")
+				self.bridge.progress(f"Connection failed. Retrying {5 - count}...")
 				time.sleep(1)
 			if tries >= 3:
 				self.report("[WARNING] ", "Save push failed! Server unreachable.", color="red")
 				self.set_overlay_state("not-saved")
 				break
+		self.bridge.progress("")	# however the push ended, so the line doesn't stay
 
 		time.sleep(5)
+
+
+	def get_saved_cities(self, previous_cities: dict[Path, str], check_time: float, save_city_paths: list[Path]) -> list[Path]:
+		"""Returns the modified savegames the player saved: new ones, and the ones whose simulation date changed. The neighbours SC4 rewrites keep their date, and pushing one would claim it. When it can't tell, `save_city_paths` (the savegames picked by `get_modified_cities`) are returned as before."""
+
+		read_dates = {}	# the date of each version of a savegame, by path and md5, so each is only read once
+		previous_dates = {}
+		wait_start = time.time()
+		last_change_time = wait_start
+		cities = self.cities
+
+		while True:
+
+			modified_paths = [path for path, hashcode in self.cities.items() if previous_cities.get(path) != hashcode]
+
+			# The SC4MP DLL says which savegame the game saved, so only that one is pushed, never the neighbours it rewrote
+			saved_path = self.bridge.saved_path
+			if self.bridge.connected() and not self.bridge.saving and saved_path:
+				saved_parts = [part for part in saved_path.replace("/", "\\").lower().split("\\") if part]
+				matches = [path for path in modified_paths if [path.parent.name.lower(), path.name.lower()] == saved_parts[-2:]]
+				if matches:
+					for path in matches:
+						date = self.get_date(path)
+						if date is not None:
+							self.city_dates[path] = date
+					self.pushed_saved_path = saved_path
+					self.last_pushed_cities = matches
+					self.last_push_time = time.time()
+					return matches
+				if saved_path == self.pushed_saved_path:
+					print(f"Not pushing {', '.join(path.name for path in modified_paths)}, rewritten by SC4 as neighbours of the city saved last.")
+					return []
+
+			saved_paths = []
+			unchanged_paths = []
+			unknown_paths = []
+			dates = {}
+			for path in modified_paths:
+				key = (path, self.cities[path])
+				if key not in read_dates:
+					read_dates[key] = self.get_date(path)
+				if read_dates[key] is None:
+					unknown_paths.append(path)
+					continue
+				dates[path] = read_dates[key]
+				if path not in previous_dates:
+					previous_dates[path] = self.get_previous_date(path, previous_cities.get(path))
+				if path not in previous_cities:
+					saved_paths.append(path)
+				elif previous_dates[path] is None:
+					unknown_paths.append(path)
+				elif previous_dates[path] != dates[path]:
+					saved_paths.append(path)
+				else:
+					unchanged_paths.append(path)
+
+			if saved_paths:
+				self.city_dates.update(dates)
+				self.last_pushed_cities = saved_paths
+				self.last_push_time = time.time()
+				return saved_paths
+
+			# SC4 rewrites some neighbours after the saved city, so these are expected for a while after a push
+			recently_pushed = self.last_push_time is not None and check_time - self.last_push_time < self.NEIGHBOR_REWRITE_TIME
+			if recently_pushed and not unknown_paths and not set(unchanged_paths) & set(self.last_pushed_cities) and all(self.borders(path, self.last_pushed_cities) for path in unchanged_paths):
+				self.city_dates.update(dates)
+				print(f"Not pushing {', '.join(path.name for path in unchanged_paths)}, rewritten by SC4 as neighbours of the city saved last.")
+				return []
+
+			# The SC4MP DLL says when the game is done saving, so then there's nothing more to wait for
+			if self.bridge.connected() and not self.bridge.saving:
+				break
+
+			# SC4 may write the neighbours before the saved city, so wait while it's still writing savegames
+			if unknown_paths or time.time() - last_change_time >= self.SAVED_CITY_WAIT or time.time() - wait_start >= self.SAVE_TIMEOUT:
+				break
+			time.sleep(1)
+			self.cities = self.get_cities()
+			if self.cities != cities:
+				cities = self.cities
+				last_change_time = time.time()
+
+		# The game was saved while paused, or the savegames' previous dates aren't known, so the saved city can't be told apart
+		self.city_dates.update(dates)
+		print(f"Couldn't tell the saved city from its neighbours by their dates, so pushing {', '.join(path.name for path in save_city_paths)} as before.")
+		return save_city_paths
+
+
+	def borders(self, path: Path, other_paths: list[Path]) -> bool:
+		"""Whether the savegame at `path` is next to any of the others (eg. the cities pushed last), since SC4 only rewrites the neighbours of the city it saves. `True` if it can't be told."""
+
+		def get_tiles(path):
+			with SC4Savegame(path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+				return city["tileXLocation"], city["tileYLocation"], city["citySizeX"], city["citySizeY"]
+
+		try:
+			x, y, size_x, size_y = get_tiles(path)
+			for other_path in other_paths:
+				other_x, other_y, other_size_x, other_size_y = get_tiles(other_path)
+				# Touching along an edge or at a corner
+				if x <= other_x + other_size_x and other_x <= x + size_x and y <= other_y + other_size_y and other_y <= y + size_y:
+					return True
+		except Exception as e:
+			show_error(e, no_ui=True)
+			return True
+
+		return False
+
+
+	def get_date(self, path: Path) -> Optional[bytes]:
+		"""Returns a savegame's simulation date subfile, or `None` if it can't be read."""
+
+		try:
+			with SC4Savegame(path, error_callback=None) as savegame:
+				# Reading a subfile also reads a few bytes past its end (see `SC4Savegame.decompress`),
+				# and those bytes differ from one savegame to the next.
+				# So only as many bytes as the subfile's header says it has are kept,
+				# or the day number wouldn't be found and the same date could look different.
+				size = savegame.get_subfile_header(self.DATE_SUBFILE)[2]
+				return savegame.decompress_subfile(self.DATE_SUBFILE).getvalue()[:size]
+		except Exception as e:
+			show_error(e, no_ui=True)
+			return None
+
+
+	def get_day_from_date(self, date: bytes) -> int:
+		"""
+		Returns the day number in a savegame's simulation date subfile.
+		It counts the days since a fixed day long ago, so a later date always has a bigger number.
+		"""
+
+		return struct.unpack_from("<L", date, len(date) - self.DATE_SUBFILE_DAY_FROM_END)[0]
+
+
+	def get_day(self, path: Path) -> Optional[int]:
+		"""
+		Returns the day number a savegame's simulation is on (see `get_day_from_date`), or `None` if it can't be read.
+		"""
+
+		date = self.get_date(path)
+		if date is None or len(date) < self.DATE_SUBFILE_DAY_FROM_END:
+			return None
+		return self.get_day_from_date(date)
+
+
+	def get_previous_date(self, path: Path, previous_hashcode: Optional[str]) -> Optional[bytes]:
+		"""Returns the simulation date of a savegame's previous version, from the cache (downloaded from the server) or from when it last changed. `None` if it isn't known."""
+
+		if previous_hashcode is not None:
+			previous_path = Path(SC4MP_LAUNCHPATH) / "_Cache" / previous_hashcode
+			if previous_path.exists():
+				date = self.get_date(previous_path)	# read the same way as the new version's date, so the two can be compared
+				if date is not None:
+					return date
+
+		return self.city_dates.get(path)
 
 
 	def get_modified_cities(self) -> list[Path]:
@@ -3516,6 +4207,10 @@ class GameMonitor(th.Thread):
 		changed = True
 		incomplete = False
 		while changed or (incomplete and time.time() - start_time < self.SAVE_TIMEOUT):
+
+			# If the SC4MP DLL says the game is writing a save, wait until it's done, so the save isn't read in pieces
+			while self.bridge.saving and time.time() - start_time < self.SAVE_TIMEOUT:
+				time.sleep(0.2)
 
 			# Compare the savegames in the regions with the ones from the last loop
 			changed = False
@@ -3532,6 +4227,7 @@ class GameMonitor(th.Thread):
 
 				self.report("", "Saving...")
 				self.set_overlay_state("saving")
+				self.bridge.progress("Saving...")	# in the game's chat, from when the game saves until the push ends
 
 				time.sleep(1) #TODO make configurable?
 
@@ -3547,8 +4243,9 @@ class GameMonitor(th.Thread):
 						if len(filtered_savegames) == 1:
 							save_city_paths = [savegame.filename for savegame in filtered_savegames]
 							break
-						# If none of them borders all the others, SC4 has only written the neighbours so far, so wait for the saved city
-						incomplete = not filtered_savegames
+						# If none of them borders all the others, SC4 has only written the neighbours so far, so wait for the saved city.
+						# Not if the SC4MP DLL says the game is done saving: then they're neighbours it rewrote after the save
+						incomplete = not filtered_savegames and not (self.bridge.connected() and not self.bridge.saving)
 					except Exception as e:
 						show_error(e, no_ui=True)
 					finally:
@@ -3563,11 +4260,22 @@ class GameMonitor(th.Thread):
 
 		try:
 
-			new_cfg_hashcode = md5(get_sc4_cfg_path())
+			# Nothing to compare until SC4 writes its config
+			#  -> without `sync_simcity_4_cfg`, there's none until the player first switches regions
+			cfg_path = get_sc4_cfg_path()
+			if not cfg_path.exists():
+				return
+
+			new_cfg_hashcode = md5(cfg_path)
 
 			# The config changes when the player switches regions
 			if self.cfg_hashcode is not None and new_cfg_hashcode != self.cfg_hashcode:
-				sync_simcity_4_cfg()
+
+				# Only with "sync_simcity_4_cfg" on, as when joining and when the game closes
+				#  -> with it off, the singleplayer config would be replaced and never put back, since `save_simcity_4_cfg` does nothing then
+				if sc4mp_config["GENERAL"]["sync_simcity_4_cfg"]:
+					sync_simcity_4_cfg()
+
 				new_refresh_region_open = refresh_region_open()
 				if new_refresh_region_open and not self.refresh_region_open:
 					self.refresh()
@@ -3589,7 +4297,8 @@ class GameMonitor(th.Thread):
 		self.report("", "Refreshing...")
 		self.set_overlay_state("refreshing")
 
-		if sc4mp_ui:
+		# With the SC4MP DLL connected, the refresh shows in a notice in the game instead of in a window over the game
+		if sc4mp_ui and not self.bridge.connected():
 			regions_refresher_ui = RegionsRefresherUI(self.server)
 			regions_refresher_ui.worker.run()
 			try:
@@ -3597,12 +4306,17 @@ class GameMonitor(th.Thread):
 			except Exception:
 				pass
 		else:
-			regions_refresher = RegionsRefresher(None, self.server)
+			regions_refresher = RegionsRefresher(None, self.server, bridge=self.bridge)
 			regions_refresher.run()
+			self.bridge.refresh("")	# the notice goes, and the chat says the regions were refreshed
 
 		# All savegames now match the server's
 		self.cities = self.get_cities()
 		self.unpushed_cities.clear()
+		# The dates are the server's now too, so a tile that was reset (or founded again from an earlier day) isn't refused
+		self.city_dates.clear()
+		self.pushed_dates.clear()
+		self.bridge.push_claims()	# claims may have changed too
 
 		if sc4mp_game_launcher.game_running:
 			self.report("", "Regions refreshed at " + datetime.now().strftime("%H:%M") + ".", color="green")
@@ -3617,6 +4331,23 @@ class GameMonitor(th.Thread):
 			self.pending_downloads.append(event[1])
 		while self.event_listener.pop('subscribed'):
 			self.resync = True
+
+		# Guests' own cities aren't pushed, so downloads could overwrite them
+		if self.guest or not sc4mp_config["GENERAL"]["auto_refresh"]:
+			self.pending_downloads.clear()
+			self.resync = False
+			return
+
+		# A download of the open city is held back until the game closes it (see below), then it goes through
+		for event in list(self.deferred_downloads):
+			if self.open_city_key != (event['region'].lower(), tuple(event['coords'])):
+				self.deferred_downloads.remove(event)
+				self.pending_downloads.append(event)
+
+		# Not while the game is saving: the open city's savegame may not be there yet, since SC4 renames it when it first saves it.
+		# What was saved is read once the save is done. Only for as long as a save can take, in case its end is never reported.
+		if self.bridge.connected() and self.bridge.saving and self.save_start_time is not None and time.time() - self.save_start_time < self.SAVE_TIMEOUT:
+			return
 
 		if not (self.pending_downloads or self.resync):
 			return
@@ -3646,13 +4377,15 @@ class GameMonitor(th.Thread):
 				entry = entries.get(f"{region}/{event['filename']}")
 				if region not in region_names or entry is None:
 					continue	# not one of the player's regions, or the savegame was replaced again since (another event will follow)
+				if any(download[2] == entry for download in downloads):
+					continue	# the city was saved more than once since the last download, and only its latest savegame is needed
 				downloads.append((region, tuple(event['coords']), entry))
 			if resync:
 				for relpath, entry in entries.items():
 					region, _, filename = relpath.partition("/")
 					if region not in region_names or "/" in filename or not filename.endswith(".sc4"):
 						continue
-					if entry[0] not in [hashcode for path, hashcode in self.cities.items() if path.parent.name == region]:
+					if entry[0] not in [hashcode for path, hashcode in self.cities.items() if path.parent.name == region] and not any(download[2] == entry for download in downloads):
 						downloads.append((region, None, entry))
 
 			if not downloads:
@@ -3704,7 +4437,38 @@ class GameMonitor(th.Thread):
 					with SC4Savegame(cache_path, error_callback=None) as savegame:
 						SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
 					coords = (SC4ReadRegionalCity["tileXLocation"], SC4ReadRegionalCity["tileYLocation"])
-				self.replace_city(regions_path / region, coords, cache_path, entry[2])
+
+				# A new server copy of the open city. Its savegame can't be replaced while SC4 has it open,
+				# and trying again and again would read every savegame in the region each time.
+				# So it's noted here, and the download is held back until the game closes the city.
+				# The game gets what changed in it from the neighbours' downloads, and confirms it once it has (see `confirm_synced`).
+				# If the player saves the city first, their save is pushed, and the guards in `replace_city` keep it.
+				open_city_key = self.open_city_key	# read once, since the bridge thread changes it when the game loads or exits a city
+				if open_city_key == (region.lower(), tuple(coords)):
+					if self.loaded_hashcodes.get(open_city_key) != cache_path.name:
+						self.synced_hashcodes[open_city_key] = cache_path.name
+					self.defer_download({'region': region, 'coords': tuple(coords), 'filename': entry[2].partition("/")[2]})
+					continue
+
+				# The open city's savegame is read to tell what a neighbour changed in it,
+				# and it isn't there for a moment while SC4 saves it under a new name, so it's tried again later
+				open_path = self.bridge.open_city_path
+				if open_path and PureWindowsPath(open_path).parent.name.lower() == region.lower() and not (regions_path / region / PureWindowsPath(open_path).name).exists():
+					raise PermissionError(f'"{PureWindowsPath(open_path).name}", the savegame of the city open in game, isn\'t there (eg. the game is saving it).')
+
+				connections = self.get_new_connections(regions_path / region, coords, cache_path)
+				removed_connections = self.get_removed_connections(regions_path / region, coords, cache_path)
+				deal_changes = self.get_deal_changes(regions_path / region, coords, cache_path)
+				if not self.replace_city(regions_path / region, coords, cache_path, entry[2]):
+					continue	# kept the local savegame (eg. it has changes that couldn't be pushed), so the game and the player don't get what the download changed
+				if not self.is_open_city(region, coords):
+					self.bridge.neighbor_saved(region, coords)	# never the open city itself, which the game can't reload while it's open
+				if connections:
+					self.show_new_connections(coords, cache_path, connections)
+				if removed_connections:
+					self.show_removed_connections(coords, cache_path, removed_connections)
+				if deal_changes:
+					self.show_deal_changes(coords, cache_path, *deal_changes)
 			except PermissionError as e:
 				# eg. SC4 has the savegame open, so try again later
 				print(f"[WARNING] Unable to replace the savegame yet, trying again later. {e}")
@@ -3712,10 +4476,469 @@ class GameMonitor(th.Thread):
 				self.download_retry_time = time.time() + self.DOWNLOAD_RETRY_DELAY
 			except Exception as e:
 				show_error(f"An error occurred while downloading a city saved by another mayor.\n\n{e}", no_ui=True)
+				if self.open_city_key != (region.lower(), coords):
+					self.unsynced_regions.add(region.lower())	# the game may not have got what this neighbour changed, and it isn't tried again
+
+		# Ask the SC4MP DLL to confirm the open city's new server copy.
+		# It's asked after what was sent for the neighbours above, so it answers once the game has all of it.
+		# Only once per copy, not again each time replacing the open city's savegame is retried.
+		open_city_key = self.open_city_key	# read once, since the bridge thread changes it when the game loads or exits a city
+		synced_hashcode = self.synced_hashcodes.get(open_city_key)
+		if synced_hashcode is not None and synced_hashcode != self.sent_synced_hashcode and self.is_open_region_downloaded(open_city_key[0], entries, synced_hashcode):
+			self.sent_synced_hashcode = synced_hashcode
+			self.bridge.synced(synced_hashcode)
 
 
-	def replace_city(self, region_path: Path, coords: tuple, cache_path: Path, relpath: str) -> None:
-		"""Replaces the savegame at the given coordinates with a downloaded one."""
+	def defer_download(self, event: dict) -> None:
+		"""
+		Holds back the download of the open city (`event`, like a `save` event) until the game closes it.
+		Only the last one per tile is kept, since the server's latest copy is downloaded then anyway.
+		"""
+
+		for other in list(self.deferred_downloads):
+			if (other['region'].lower(), tuple(other['coords'])) == (event['region'].lower(), tuple(event['coords'])):
+				self.deferred_downloads.remove(other)
+		self.deferred_downloads.append(event)
+
+
+	def is_open_city(self, region: str, coords: tuple) -> bool:
+		"""
+		Whether the city at `coords` in `region` is the one open in game.
+		When the open city's tile isn't known yet (eg. its savegame couldn't be read when the game loaded it),
+		it's read from the savegame the game has open. If that fails too, any city in the open city's region counts,
+		since telling the game to reload the open city itself must never happen.
+		"""
+
+		key = self.open_city_key
+		if key is None:
+			open_city_path = self.bridge.open_city_path
+			if not open_city_path:
+				return False
+			key = self.get_city_key(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(open_city_path).parent.name / PureWindowsPath(open_city_path).name)
+			if key is None:
+				return PureWindowsPath(open_city_path).parent.name.lower() == region.lower()
+		return key == (region.lower(), tuple(coords))
+
+
+	def is_open_region_downloaded(self, region: str, entries: dict, synced_hashcode: str) -> bool:
+		"""
+		Whether every savegame of the open city's `region` (in lower case) in the server's file table (`entries`, by path) is also on disk,
+		other than the server's copy of the open city itself (`synced_hashcode`), which SC4 keeps open so it can't be replaced.
+
+		When a neighbour saves, the server changes the open city's copy too (eg. a deal the neighbour made with it),
+		but the game only gets that change once the neighbour's savegame is in place.
+		If the server's copy were confirmed before then, the next push would start from it,
+		and the server would drop the neighbour's change that the game never got.
+		So a neighbour download that is waiting to be tried again, or was kept as it is on disk
+		(eg. it has changes that couldn't be pushed) holds back the confirmation until a later download.
+		One that failed in another way isn't tried again, so it holds it back until the game loads a city again.
+		"""
+
+		if region in self.unsynced_regions:
+			return False
+
+		local_hashcodes = [hashcode for path, hashcode in self.cities.items() if path.parent.name.lower() == region]
+
+		for relpath, entry in entries.items():
+			entry_region, _, filename = relpath.partition("/")
+			if entry_region.lower() != region or "/" in filename or not filename.endswith(".sc4"):
+				continue
+			if entry[0] != synced_hashcode and entry[0] not in local_hashcodes:
+				return False
+
+		return True
+
+
+	def update_chat(self):
+		"""Shows new chat messages, and players joining and leaving, in the game monitor and the game overlay. A message that can't be shown is skipped and logged, never shown as an error."""
+
+		# Gather the lines, so everything that arrived together (eg. the chat history when joining) is added to the Chat tab at once
+		if isinstance(self.ui, GameMonitorUI):
+			self.ui.chat_batch_start()
+
+		while event := self.event_listener.pop(('chat', 'user_join', 'user_leave', 'city_founded', 'welcome', 'motd')):
+			try:
+				self.show_chat_event(*event)
+			except Exception as e:
+				show_error(f"Unable to show a chat message.\n\n{e}", no_ui=True)
+
+		if isinstance(self.ui, GameMonitorUI):
+			self.ui.chat_batch_end()
+
+
+	def show_chat_event(self, event_type: str, event: dict):
+
+		def text(value, default=""):
+			if isinstance(value, str):
+				return value
+			return default
+
+		name = text(event.get('name')) or "Defacto"
+		user_id = text(event.get('user_id')) or None
+
+		# Joining, and the server's message of the day (once, not again when the event listener reconnects)
+		if event_type == 'welcome':
+			if self.chat_welcomed:
+				return
+			self.chat_welcomed = True
+			lines = [f"You joined {text(event.get('server_name'), self.server.server_name)}."]
+			motd = text(event.get('motd')).strip()
+			if motd:
+				lines.append(motd)
+				if self.overlay_ui is not None:
+					self.overlay_ui.show_message(motd)
+			if isinstance(self.ui, GameMonitorUI):
+				for line in lines:
+					self.ui.add_chat_info(line)
+			for line in lines:
+				self.bridge.notify(line)	# the game's chat panel too, so it also says where the chat history ends
+			self.chat_motd_last = bool(motd)
+			return
+
+		# The message of the day again (servers can repeat it every so often), unless it's already the last line in chat
+		if event_type == 'motd':
+			motd = text(event.get('motd')).strip()
+			if not motd or self.chat_motd_last:
+				return
+			self.chat_motd_last = True
+			if isinstance(self.ui, GameMonitorUI):
+				self.ui.add_chat_info(motd)
+			if self.overlay_ui is not None:
+				self.overlay_ui.show_message(motd)
+			self.bridge.notify(motd)
+			return
+
+		# Players joining and leaving
+		if event_type in ('user_join', 'user_leave'):
+			if event_type == 'user_join':
+				line = f"{name} joined the server."
+			else:
+				line = f"{name} left the server."
+			print(line)
+			if isinstance(self.ui, GameMonitorUI):
+				self.ui.add_chat_info(line)
+			self.bridge.notify(line)	# only to the game's chat panel, not the overlay, since these would pop up a lot
+			self.chat_motd_last = False
+			return
+
+		# New cities
+		if event_type == 'city_founded':
+			city = text(event.get('city')) or "a city"
+			region = text(event.get('region'))
+			if event.get('reclaimed') is True:
+				line = f"{name} took over {city}"
+			else:
+				line = f"{name} founded {city}"
+			if region:
+				line += f" in {region}."
+			else:
+				line += "."
+			key = (str(event.get('time')), user_id, line)	# skip the ones already shown (recent ones are sent again when the event listener reconnects)
+			if key in self.chat_messages:
+				return
+			self.chat_messages.add(key)
+			self.chat_motd_last = False
+			if not event.get('history'):
+				print(line)	# not the recent ones sent when joining, which would fill the log
+			if isinstance(self.ui, GameMonitorUI):
+				self.ui.add_chat_info(line)
+			if self.overlay_ui is not None and not event.get('history'):
+				self.overlay_ui.show_message(line)
+			self.bridge.notify(line, history=bool(event.get('history')))
+			return
+
+		message = text(event.get('message'))
+		if not message:
+			return
+		try:
+			timestamp = float(event.get('time'))
+			datetime.fromtimestamp(timestamp)	# out of range, nan, etc. raise an error
+		except Exception:
+			timestamp = None
+
+		# Skip messages already shown (recent messages are sent again when the event listener reconnects)
+		key = (timestamp, user_id, message)
+		if key in self.chat_messages:
+			return
+		self.chat_messages.add(key)
+		self.chat_motd_last = False
+
+		# Not the recent messages sent when joining, which would fill the log
+		if not event.get('history'):
+			print(f"<{name}> {message}")
+
+		if isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_message(name, message, timestamp, user_id, text(event.get('city')) or None, own=self.is_own(user_id))
+
+		# Only pop up new messages, not the recent ones sent when joining
+		if self.overlay_ui is not None and not event.get('history'):
+			self.overlay_ui.show_message(f"{name}: {message}")
+		# The name's color is picked from the name as the Chat tab gets it (with characters Tk can't show replaced), so it's the same in both
+		color = GameMonitorUI.CHAT_NAME_COLORS[chat_name_color(tk_safe(name), user_id)]
+		self.bridge.notify(f"{name}: {message}", history=bool(event.get('history')), name=name, color=color, own=self.is_own(user_id), time=timestamp)
+
+
+	def send_chat(self, message: str) -> None:
+		"""Sends a chat message to the server, from the Chat tab or the `say` cheat code in game. Raises an error if it can't."""
+
+		with self.server.socket() as s:
+			s.chat(message)
+
+
+	def get_city_owner(self, path: str) -> str | None:
+		"""Returns the name of the mayor who owns the city saved at `path` (the savegame open in game, reported by the SC4MP DLL) if the player can't save it, since another mayor's claim on it hasn't expired. Otherwise returns `None`, eg. for the player's own, unclaimed and expired tiles.
+
+		The rules are the server's, which rejects such saves with "City already claimed." The region's database is downloaded again, so claims made since the player joined count."""
+
+		return self.get_tile_owner(self.get_city_entry(path))
+
+
+	def get_city_entry(self, path: str) -> dict | None:
+		"""Returns the entry in the region's database (downloaded again) of the tile of the city saved at `path`, or `None` if it has none or isn't in the server's regions."""
+
+		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
+		region = PureWindowsPath(path).parent.name
+		if region not in [region_path.name for region_path in self.server.regions]:
+			return None
+
+		with SC4Savegame(Path(SC4MP_LAUNCHPATH) / "Regions" / region / PureWindowsPath(path).name, error_callback=None) as savegame:
+			SC4ReadRegionalCity = savegame.get_SC4ReadRegionalCity()
+		coords = f'{SC4ReadRegionalCity["tileXLocation"]}_{SC4ReadRegionalCity["tileYLocation"]}'
+
+		return self.get_region_database(region).get(coords)
+
+
+	def get_tile_owner(self, entry: dict | None, now: datetime | None = None) -> str | None:
+		"""Returns the name of the mayor whose claim on a tile (its `entry` in the region's database) keeps the player from saving it, or `None` if the player can save it. `now` is the server's time, asked for if it's needed and not given."""
+
+		if not entry:
+			return None
+
+		owner = entry.get("owner")
+		if owner is None or self.is_own(owner):
+			return None
+
+		# Claims expire if the owner doesn't save for `claim_duration` days, and then the tile can be taken over
+		if self.server.claim_duration is not None and entry.get("modified"):
+			expires = datetime.strptime(entry["modified"], "%Y-%m-%d %H:%M:%S") + timedelta(days=self.server.claim_duration)
+			if now is None:
+				now = self.server.time()
+			if expires <= now:
+				return None
+
+		return entry.get("mayor_name") or "another mayor"
+
+
+	def is_takeover(self, entry: dict | None) -> bool:
+		"""Whether the player is taking over a tile (its `entry` in the region's database) that `get_tile_owner` says they can save: one founded before by another mayor, whose claim expired or who never claimed it, so the city still has their mayor name."""
+
+		if self.guest:
+			return False	# guests' saves aren't kept
+
+		# Empty tiles get the player's name when they found the city
+		if not entry or not entry.get("mayor_name"):
+			return False
+
+		return not self.is_own(entry.get("owner"))
+
+
+	def get_mayor_name(self) -> str | None:
+		"""Returns the player's mayor name: the one of their most recently saved city on this server, which the server also calls them by in chat, or else the one SC4 puts in new cities. `None` if there's neither.
+
+		The server's `mayor_name` is the one in the savegame, so a city saved by the player has the name they use. The regions' databases are the copies from the last time the regions were refreshed, since the server blocks clients that connect too often."""
+
+		mayor_name = None
+		modified = ""
+		for region in self.server.regions:
+			database = load_json(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(str(region)).name / "_Database" / "region.json")
+			for entry in database.values():
+				if not entry or not entry.get("mayor_name") or not self.is_own(entry.get("owner")):
+					continue
+				if (entry.get("modified") or "") >= modified:
+					mayor_name = entry["mayor_name"]
+					modified = entry.get("modified") or ""
+		if mayor_name:
+			return mayor_name
+
+		# The name typed when founding a city, which SC4 keeps for the next one (and copies from singleplayer with `sync_simcity_4_cfg`)
+		try:
+			with SC4Config(get_sc4_cfg_path(), error_callback=None) as config:
+				return config.get_simcity_4_cfg()["LastMayorName"] or None
+		except Exception:
+			return None
+
+
+	def is_own(self, user_id: str | None) -> bool:
+		"""Whether a user ID from the server (a tile's owner, or a chat message's sender) is the player's. The server keeps the first 32 characters of the hash of the user ID."""
+
+		return user_id is not None and self.server.user_id is not None and user_id == hashlib.sha256(self.server.user_id.encode()).hexdigest()[:32]
+
+
+	def get_claims(self) -> list[dict]:
+		"""Returns the cities in the server's regions that belong to other mayors, as `path` (the savegame), `owner` and `city` (its name), by the same rule as `get_city_owner`. They're sent to the DLL, which can then warn the moment one of them opens, before the game's own prompts."""
+
+		# The server's time and the regions' databases are asked for once, since the server blocks clients that connect too often
+		claims = []
+		now = self.server.time()
+		region_names = [PureWindowsPath(str(region)).name for region in self.server.regions]
+		databases = self.get_region_databases(region_names)
+		for region_name in region_names:
+			database = databases.get(region_name) or {}
+			# The database has each tile's savegame and city name, so the savegames aren't parsed (which would keep the game from saving them meanwhile)
+			for entry in database.values():
+				if not entry or not entry.get("filename"):
+					continue
+				owner = self.get_tile_owner(entry, now)
+				if owner is not None:
+					city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / region_name / PureWindowsPath(entry["filename"]).name
+					claims.append({'path': str(city_path), 'owner': owner, 'city': entry.get("city_name") or city_path.stem})
+		return claims
+
+
+	def get_region_databases(self, regions: list[str]) -> dict[str, dict]:
+		"""Returns the server's databases of these regions, by region name, like `get_region_database` but with one request for the file table and one for the data, however many regions there are."""
+
+		databases = {}
+
+		try:
+			relpaths = {f"{region}/_Database/region.json": region for region in regions}
+			with self.server.socket() as s:
+				file_table = s.regions_table()
+			entries = [entry for entry in file_table if entry[2] in relpaths]
+			if entries:
+				with self.server.socket() as s:
+					for _, _, relpath, chunks in s.regions_data(entries):
+						databases[relpaths[relpath]] = json.loads(b"".join(chunks).decode())
+		except Exception as e:
+			show_error(f"Unable to download the region databases, using the local copies instead.\n\n{e}", no_ui=True)
+
+		for region in regions:
+			if region not in databases:
+				databases[region] = load_json(Path(SC4MP_LAUNCHPATH) / "Regions" / region / "_Database" / "region.json")
+
+		return databases
+
+
+	def is_claim_limit_reached(self, path: str, entry: dict | None) -> bool:
+		"""
+		Whether the player already has as many cities as the server allows in the region of the city saved at `path` (its
+		`entry` in the region's database), so a city they found or take over there won't be saved. By the same rule as the
+		server's: the player's claims in the region, not counting this tile if it's theirs.
+		"""
+
+		max_region_claims = getattr(self.server, "max_region_claims", None)
+		if max_region_claims is None:
+			return False
+		if entry and self.is_own(entry.get("owner")):
+			return False
+
+		region = PureWindowsPath(path).parent.name
+		if region not in [region_path.name for region_path in self.server.regions]:
+			return False
+
+		claims = [other for other in self.get_region_database(region).values() if other is not None and self.is_own(other.get("owner"))]
+		return len(claims) >= max_region_claims
+
+
+	def get_region_database(self, region: str) -> dict:
+		"""Returns the server's database of a region (who owns each tile), downloaded again, or the copy from the last time the regions were refreshed if that fails."""
+
+		relpath = f"{region}/_Database/region.json"
+
+		try:
+			with self.server.socket() as s:
+				file_table = s.regions_table()
+			entries = [entry for entry in file_table if entry[2] == relpath]
+			if entries:
+				data = b""
+				with self.server.socket() as s:
+					for _, _, _, chunks in s.regions_data(entries):
+						for chunk in chunks:
+							data += chunk
+				return json.loads(data.decode())
+		except Exception as e:
+			show_error(f"Unable to download the region database, using the local copy instead.\n\n{e}", no_ui=True)
+
+		return load_json(Path(SC4MP_LAUNCHPATH) / "Regions" / region / "_Database" / "region.json")
+
+
+	def set_loaded_hashcode(self, path: str) -> None:
+		"""
+		Remembers the md5 of the savegame the game loaded (at `path`, reported by the SC4MP DLL), which the city's next push starts from.
+		"""
+
+		if not path:
+			return	# an older DLL, which doesn't send the savegame's path
+
+		# SC4 reports a Windows path (also through Wine), which `PureWindowsPath` splits on either slash
+		city_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name
+		key = self.get_city_key(city_path)
+		hashcode = None
+		if key is not None:
+			hashcode = self.get_city_hashcode(city_path)
+		with self.hashcodes_lock:
+			self.open_city_key = key
+			self.synced_hashcodes.pop(key, None)
+			self.unsynced_regions.clear()	# the game has what's on disk now
+			if key is not None:
+				self.loaded_hashcodes[key] = hashcode
+
+
+	def update_open_city_key(self, path: str) -> None:
+		"""
+		Notes the tile of the open city again once the game saved it (at `path`),
+		since it isn't known when the game loaded the city without a savegame it could read (eg. a city founded on an empty tile).
+		"""
+
+		key = self.get_city_key(Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name)
+		if key is None:
+			return
+		with self.hashcodes_lock:
+			self.open_city_key = key
+
+
+	def confirm_synced(self, hashcode: str) -> None:
+		"""
+		Called when the SC4MP DLL says the game has what the neighbours changed in the server's copy of the open city
+		with md5 `hashcode` (eg. their connections and deals).
+
+		The city's next push then starts from that copy. So the server takes what the mayor removes or cancels after this
+		as removed on purpose, and doesn't bring back what they already removed.
+		"""
+
+		with self.hashcodes_lock:
+			key = self.open_city_key
+			if key is not None and self.synced_hashcodes.get(key) == hashcode:
+				self.synced_hashcodes.pop(key)
+				self.loaded_hashcodes[key] = hashcode
+
+
+	def start_saving(self) -> None:
+		"""
+		Keeps what the game has when it starts saving, since the SC4MP DLL may say it has more while the push is under way.
+		"""
+
+		with self.hashcodes_lock:
+			self.save_base_hashcodes = dict(self.loaded_hashcodes)
+		self.save_start_time = time.time()
+
+
+	def show_city(self, name: str | None) -> None:
+		"""Shows the city open in game (reported by the SC4MP DLL) in the title of the status window, or just the server name in the region view."""
+
+		if self.ui is None:
+			return
+
+		title = self.server.server_name
+		if name:
+			title = f"{name} - {title}"
+		self.ui.title(title)
+
+
+	def replace_city(self, region_path: Path, coords: tuple, cache_path: Path, relpath: str) -> bool:
+		"""
+		Replaces the savegame at the given coordinates with a downloaded one. Returns whether it did, since what the neighbour changed is only news to the game and the player once its savegame has it.
+		"""
 
 		hashcode = cache_path.name
 
@@ -3735,15 +4958,33 @@ class GameMonitor(th.Thread):
 		for city_path in city_paths:
 			if city_path in self.unpushed_cities:
 				print(f'[WARNING] Not replacing "{city_path.name}", since it has changes that couldn\'t be pushed.')
-				return
+				return False
+
+		# Don't overwrite a savegame that changed since the last check, which may be a save that isn't pushed yet. Retried like a locked file, after it's been pushed
+		for city_path in city_paths:
+			if city_path in self.cities and self.get_city_hashcode(city_path) != self.cities[city_path]:
+				raise PermissionError(f'"{city_path.name}" changed since it was last checked, so it may be a save that isn\'t pushed yet.')
 
 		# Already up to date
 		if city_paths and all(self.cities.get(city_path) == hashcode for city_path in city_paths):
-			return
+			return False
 
-		# Overwrite the savegame at those coordinates, keeping its file name, since SC4 only reloads the savegames it already knows about. Use the server's file name if there isn't one
+		# Never go back in a city's game time: a savegame the player saved and the server took is only replaced by one from the same day or later,
+		# so an older copy from the server can't undo what the player built since.
+		# Only saves the server took count, so a save it refused (eg. of another mayor's city) doesn't keep that mayor's next save out.
+		day = self.get_day(cache_path)
+		for city_path in city_paths:
+			pushed_date = self.pushed_dates.get(city_path)
+			if day is not None and pushed_date is not None and self.get_day_from_date(pushed_date) > day:
+				print(f'[WARNING] Not replacing "{city_path.name}" with an older savegame of that city from the server.')
+				return False
+
+		# Overwrite the savegame at those coordinates, keeping its file name, since SC4 only reloads the savegames it already
+		# knows about. If there's more than one, it's the one changed last, which is the one SC4 uses. Use the server's file
+		# name if there isn't one
 		if city_paths:
-			destination = city_paths.pop(0)
+			city_paths.sort(key=lambda city_path: city_path.stat().st_mtime)
+			destination = city_paths.pop()
 		else:
 			destination = sanitize_relpath(region_path.parent, relpath)
 
@@ -3759,12 +5000,26 @@ class GameMonitor(th.Thread):
 		for city_path in city_paths:
 			city_path.unlink()
 			self.cities.pop(city_path, None)
+			self.city_dates.pop(city_path, None)
+			self.pushed_dates.pop(city_path, None)
 
 		# Update the savegames the game monitor knows about, so the downloaded savegame isn't pushed back to the server
+		#  -> its cached hash is dropped first, since the download often has the same size as the savegame it replaced, and
+		#     Windows updates file times only every 15 ms or so, so the cache could still give the replaced savegame's hash
+		self.city_hashcode_cache.pop(destination, None)
 		self.cities[destination] = self.get_city_hashcode(destination)
+
+		# And its date, which tells whether the player saved it next time it changes (see `get_saved_cities`)
+		date = self.get_date(destination)
+		if date is not None:
+			self.city_dates[destination] = date
+
+		self.save_offline_regions([destination])
 
 		# Only in the console, since the status should only show the player's own saves
 		print(f'- downloaded "{relpath}" at {coords} to "{destination.name}"')
+
+		return True
 
 
 	def save_simcity_4_cfg(self):
@@ -3831,6 +5086,525 @@ class GameMonitor(th.Thread):
 				except FileNotFoundError:
 					continue	# the game may rename or delete a savegame while we're looping
 		return cities
+
+
+	# The connection types that are networks SC4 builds at the border, as the server's sync reads them
+	#  -> 9 is left out: SC4 adds it wherever water meets the border, so it isn't a network
+	#  -> 10 is the NAM's RHW (on the dirt road network it took over), named a highway since that's what it is in game
+	#  -> streets and one-way roads make no connections, so they have no type here
+	CONNECTION_NAMES = {1: "rail", 2: "road", 3: "highway", 4: "power line", 5: "water pipe", 6: "subway", 7: "light rail", 8: "avenue", 10: "highway", 11: "monorail", 12: "ground highway"}
+
+	# The advice that tells the player about a new connection in game, by type: the transportation advisor's for each
+	# kind of network, and the utilities advisor's for power and water (the transportation advisor's general one for the
+	# rest)
+	CONNECTION_ADVISORS = {1: "rail", 2: "road", 3: "highway", 4: "power", 5: "water", 6: "subway", 7: "rail", 8: "road", 10: "highway", 11: "monorail", 12: "highway"}
+
+
+	def get_new_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
+		"""
+		The connections in a downloaded savegame (at `cache_path`) that its local copy at `coords` doesn't have and that go
+		into the city open in game, as `(type, x, z)`, where `x` and `z` are the open city's cell they come in at.
+		Connections the open city made itself don't count (the neighbour's end of them is saved when the neighbour next
+		saves). Empty if no city in that region is open, or if anything can't be read.
+		"""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return []
+
+		try:
+
+			# The open city's tile and size, in cells
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			open_x = open_city["tileXLocation"] * 64
+			open_z = open_city["tileYLocation"] * 64
+			open_size = open_city["citySizeX"] * 64
+
+			# The cells just outside the open city's edge where its own connections go out, by type
+			own_cells = set()
+			for connection_type, x, z in open_city["neighborConnections"] or []:
+				own_cells.add((connection_type, open_x + x, open_z + z))
+
+			# The downloaded city's connections, and those of its local copy (found by its tile, since the local file name may differ)
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborConnections"] is None:
+				return []
+			old_connections = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+					if (city["tileXLocation"], city["tileYLocation"]) != tuple(coords):
+						continue
+				if city["neighborConnections"] is not None:
+					old_connections.update(city["neighborConnections"])
+
+		except Exception as e:
+			show_error(f"Unable to read the connections of a downloaded city.\n\n{e}", no_ui=True)
+			return []
+
+		# The cell just outside the downloaded city's edge, which is inside the open city if the connection goes to it
+		tile_x, tile_z = new_region_view["tileXLocation"], new_region_view["tileYLocation"]
+		connections = []
+		for connection in new_region_view["neighborConnections"]:
+			connection_type, x, z = connection
+			if connection in old_connections or connection_type not in self.CONNECTION_NAMES:
+				continue
+			cell_x = tile_x * 64 + x
+			cell_z = tile_z * 64 + z
+
+			# The open city's own connection across the same border, whose cell outside it is next to this one's
+			own = False
+			for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+				if (connection_type, cell_x + dx, cell_z + dz) in own_cells:
+					own = True
+			if own:
+				continue
+
+			if open_x <= cell_x < open_x + open_size and open_z <= cell_z < open_z + open_size:
+				connections.append((connection_type, cell_x - open_x, cell_z - open_z))
+		return connections
+
+
+	def get_removed_connections(self, region_path: Path, coords: tuple, cache_path: Path) -> list[tuple[int, int, int]]:
+		"""
+		The connections into the city open in game that the local copy of a city at `coords` has and its downloaded
+		savegame (at `cache_path`) doesn't, as the open city's own end of them: `(type, x, z)` as in its region view, with
+		the cell just outside its edge. Empty if no city in that region is open, or if anything can't be read.
+		"""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return []
+
+		try:
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborConnections"] is None or open_city["neighborConnections"] is None:
+				return []
+			old_connections = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				if (city["tileXLocation"], city["tileYLocation"]) == tuple(coords) and city["neighborConnections"] is not None:
+					old_connections.update(city["neighborConnections"])
+		except Exception as e:
+			show_error(f"Unable to read the connections of a downloaded city.\n\n{e}", no_ui=True)
+			return []
+
+		# The open city's own connections, by the cell just outside its edge (inside the neighbour)
+		open_x = open_city["tileXLocation"] * 64
+		open_z = open_city["tileYLocation"] * 64
+		own_connections = {}
+		for connection_type, x, z in open_city["neighborConnections"]:
+			own_connections[(connection_type, open_x + x, open_z + z)] = (connection_type, x, z)
+
+		# The neighbour's connections that are gone, and the open city's end of each: its connection across the same border, whose cell outside it is next to the neighbour's
+		tile_x, tile_z = new_region_view["tileXLocation"], new_region_view["tileYLocation"]
+		removed = []
+		for connection in old_connections - set(new_region_view["neighborConnections"]):
+			connection_type, x, z = connection
+			if connection_type not in self.CONNECTION_NAMES:
+				continue
+			cell_x = tile_x * 64 + x
+			cell_z = tile_z * 64 + z
+			for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+				own = own_connections.get((connection_type, cell_x + dx, cell_z + dz))
+				if own is not None and own not in removed:
+					removed.append(own)
+		return removed
+
+
+	def show_removed_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]]) -> None:
+		"""
+		Tells the player that the downloaded city removed its end of connections to the open one, and the SC4MP DLL, which removes the open city's end of them.
+		"""
+
+		city_name = ""
+		mayor_name = ""
+		try:
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		text = f"Mayor {mayor_name} of {city_name} has removed {self.describe_connections(connections)} to your city."
+		print(f"- {text}")
+
+		if self.bridge.connected():
+			self.bridge.neighbor_connections_removed(coords, text, connections)
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
+	def show_new_connections(self, coords: tuple, cache_path: Path, connections: list[tuple[int, int, int]], loaded: bool = False) -> None:
+		"""
+		Tells the player about new connections from a downloaded city to the open one, and the SC4MP DLL, which builds the
+		open city's end of them. With `loaded`, the city was loaded with them (from the neighbour's savegame at
+		`cache_path`), so they're already built.
+		"""
+
+		city_name = ""
+		mayor_name = ""
+		try:
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		# Shown in game by the advisors (or a notice like the game's own, with an older DLL), and in chat
+		title = "Neighbor Connection"
+		text = f"Mayor {mayor_name} of {city_name} has connected {self.describe_connections(connections)} to your city."
+		print(f"- {text}")
+
+		if self.bridge.connected():
+
+			# One message per advisor, about the connections they look after, at the cell where the first of them comes in
+			advisor_connections = {}
+			for connection in connections:
+				advisor = self.CONNECTION_ADVISORS.get(connection[0], "transportation")
+				advisor_connections.setdefault(advisor, []).append(connection)
+			for advisor, advised in advisor_connections.items():
+				_, cell_x, cell_z = advised[0]
+				self.bridge.neighbor_connections(coords, title, text, advisor, mayor_name, city_name, self.describe_connections(advised), cell_x, cell_z, loaded)
+				text = ""	# the notice and chat line come with the first message
+
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
+	def describe_connections(self, connections: list[tuple[int, int, int]]) -> str:
+		"""
+		Eg. "a road" or "2 roads and a power line".
+		"""
+
+		counts = {}
+		for connection_type, _, _ in connections:
+			name = self.CONNECTION_NAMES[connection_type]
+			counts[name] = counts.get(name, 0) + 1
+		parts = []
+		for name, count in counts.items():
+			if count == 1 and name[0] in "aeiou":
+				parts.append(f"an {name}")
+			elif count == 1:
+				parts.append(f"a {name}")
+			else:
+				parts.append(f"{count} {name}s")
+		described = parts[-1]
+		if len(parts) > 1:
+			described = ", ".join(parts[:-1]) + " and " + parts[-1]
+		return described
+
+
+	# Neighbour deal types, from a city's side, as SC4's advice scripts name them (`neighbor_deal_types`), and how the advisor describes
+	# them: from the neighbour's side when it makes one ("sell us power"), from the city's side when it's cancelled ("buy power from them")
+	DEAL_TYPES = {
+		0x4773FFE0: ("sell us power", "buy power from them"),	# buy power
+		0x4773FFE1: ("buy power from us", "sell them power"),	# sell power
+		0x4773FFE2: ("sell us water", "buy water from them"),	# buy water
+		0x4773FFE3: ("buy water from us", "sell them water"),	# sell water
+		0x4773FFE4: ("take our garbage", "send them our garbage"),	# export garbage
+		0x4773FFE5: ("send us their garbage", "take their garbage"),	# import garbage
+	}
+
+	# The same, with the deal's amount, in the units the game shows (eg. "sell us 1,000 MWh of power")
+	DEAL_AMOUNT_TEXTS = {
+		0x4773FFE0: "sell us {:,} MWh of power",
+		0x4773FFE1: "buy {:,} MWh of power from us",
+		0x4773FFE2: "sell us {:,} gallons of water",
+		0x4773FFE3: "buy {:,} gallons of water from us",
+		0x4773FFE4: "take {:,} tons of our garbage",
+		0x4773FFE5: "send us {:,} tons of their garbage",
+	}
+
+	# The same deal from the other city's side
+	DEAL_OPPOSITES = {0x4773FFE0: 0x4773FFE1, 0x4773FFE1: 0x4773FFE0, 0x4773FFE2: 0x4773FFE3, 0x4773FFE3: 0x4773FFE2, 0x4773FFE4: 0x4773FFE5, 0x4773FFE5: 0x4773FFE4}
+
+	# The flags the game sets on a deal that was cancelled or ran out, which it removes at the end of the month.
+	# Either one means the deal is over. Which of the two bits is "cancelled" and which is "ran out" isn't known.
+	DEAL_ENDED_FLAGS = 0x4 | 0x40
+
+
+	def get_deals_with(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> set[int]:
+		"""
+		The types of the deals between the cities at `city_coords` and `neighbor_coords` (their top left tiles, with their
+		sizes in tiles) in a savegame's region view, from the first city's side. A deal has the tile of the cell at each
+		end of its connection, which may be any tile of a large city.
+		"""
+
+		return set(self.get_deal_terms(region_view, city_coords, neighbor_coords, city_size, neighbor_size))
+
+
+	def get_deal_terms(self, region_view: dict, city_coords: tuple, neighbor_coords: tuple, city_size: int, neighbor_size: int) -> dict[int, tuple[int, int]]:
+		"""
+		The same deals as `get_deals_with`, with each one's amount (eg. MWh of power) and monthly price in simoleons, as `(amount, price)`.
+		"""
+
+		def in_city(x, z, coords, size):
+			return coords[0] <= x < coords[0] + size and coords[1] <= z < coords[1] + size
+
+		deals = {}
+		for deals_list in region_view["neighborDeals"] or []:
+			for deal in deals_list:
+				deal_type, other_x, other_z = struct.unpack_from("<Lii", deal, 2)
+				amount = struct.unpack_from("<i", deal, 14)[0]
+				price = struct.unpack_from("<q", deal, 22)[0]
+				flags, city_x, city_z = struct.unpack_from("<Lii", deal, 30)
+				if deal_type not in self.DEAL_TYPES or flags & self.DEAL_ENDED_FLAGS:
+					continue
+				if in_city(city_x, city_z, city_coords, city_size) and in_city(other_x, other_z, neighbor_coords, neighbor_size):
+					deals[deal_type] = (amount, price)
+				elif in_city(city_x, city_z, neighbor_coords, neighbor_size) and in_city(other_x, other_z, city_coords, city_size):
+					deals[self.DEAL_OPPOSITES[deal_type]] = (amount, price)
+		return deals
+
+
+	def get_deal_changes(self, region_path: Path, coords: tuple, cache_path: Path) -> Optional[DealChanges]:
+		"""
+		The deals a neighbour made with the city open in game, or cancelled.
+
+		The neighbour is the downloaded savegame at `cache_path`, whose local copy is at `coords`.
+		Added deals are the ones the download has and the local copy doesn't. Removed deals are the other way round.
+		A deal the open city already had when it was loaded or last pushed (eg. one its mayor made),
+		or that was added to it live, isn't new.
+		A deal the open city doesn't have (eg. one its mayor cancelled) can't be cancelled.
+		Returns `None` if nothing changed, no city in that region is open, or a savegame can't be read.
+		"""
+
+		open_path = self.bridge.open_city_path
+		if not open_path or PureWindowsPath(open_path).parent.name.lower() != region_path.name.lower():
+			return None
+
+		try:
+			with SC4Savegame(region_path / PureWindowsPath(open_path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			city_coords = (open_city["tileXLocation"], open_city["tileYLocation"])
+			city_size = open_city["citySizeX"]
+			with SC4Savegame(cache_path, error_callback=None) as savegame:
+				new_region_view = savegame.get_SC4ReadRegionalCity()
+			if new_region_view["neighborDeals"] is None or open_city["neighborDeals"] is None:
+				return None
+			old_deals = set()
+			for city_path in region_path.glob('*.sc4'):
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				if (city["tileXLocation"], city["tileYLocation"]) == tuple(coords) and city["neighborDeals"] is not None:
+					old_deals.update(self.get_deals_with(city, city_coords, coords, city_size, city["citySizeX"]))
+		except Exception as e:
+			show_error(f"Unable to read the deals of a downloaded city.\n\n{e}", no_ui=True)
+			return None
+
+		neighbor_size = new_region_view["citySizeX"]
+		new_deals = self.get_deals_with(new_region_view, city_coords, coords, city_size, neighbor_size)
+		own_city = self.own_city_views.get((region_path.name.lower(), city_coords), open_city)
+		own_deals = self.get_deals_with(own_city, city_coords, coords, city_size, neighbor_size) | self.live_deals.get((region_path.name.lower(), city_coords, tuple(coords)), set())
+		added = sorted(new_deals - old_deals - own_deals)
+		removed = sorted((old_deals - new_deals) & own_deals)
+		if not added and not removed:
+			return None
+		return DealChanges(added, removed, city_coords, city_size, neighbor_size)
+
+
+	def show_deal_changes(self, coords: tuple, neighbor_path: Path, added: list[int], removed: list[int], city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
+		"""
+		Tells the player about deals the neighbour (whose savegame is at `neighbor_path`) made with the open city or
+		cancelled, and the SC4MP DLL, which adds or cancels them. With `loaded`, the city was loaded with them, so the game
+		already has them.
+		"""
+
+		city_name = ""
+		mayor_name = ""
+		terms = {}
+		try:
+			with SC4Savegame(neighbor_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			city_name = city["cityName"]
+			mayor_name = city["mayorName"]
+			terms = self.get_deal_terms(city, city_coords, coords, city_size, neighbor_size)
+		except Exception as e:
+			show_error(e, no_ui=True)
+
+		added_texts = []
+		for deal_type in added:
+			amount, price = terms.get(deal_type, (0, 0))
+			if amount > 0:
+				added_text = self.DEAL_AMOUNT_TEXTS[deal_type].format(amount)
+				if price > 0:
+					added_text += f" for §{price:,} a month"
+				added_texts.append(added_text)
+			else:
+				added_texts.append(self.DEAL_TYPES[deal_type][0])
+		added_text = " and ".join(added_texts)
+		removed_text = " and ".join(self.DEAL_TYPES[deal_type][1] for deal_type in removed)
+
+		# Shown in game by the utilities advisor (or a notice like the game's own, with an older DLL), and in chat
+		title = "Neighbor Deal"
+		lines = []
+		if added:
+			lines.append(f"Mayor {mayor_name} of {city_name} has offered to {added_text}.")
+		if removed:
+			lines.append(f"Mayor {mayor_name} of {city_name} has called off your deal to {removed_text}.")
+		text = " ".join(lines)
+		print(f"- {text}")
+
+		# Deals added live aren't in the open city's savegame until it's saved, so remember them, so they can be cancelled live too.
+		# By region and tiles, not by the savegame's name, which SC4 changes when it first saves a city.
+		open_path = self.bridge.open_city_path
+		if open_path:
+			live_deals = self.live_deals.setdefault((PureWindowsPath(open_path).parent.name.lower(), tuple(city_coords), tuple(coords)), set())
+			live_deals.update(added)
+			live_deals.difference_update(removed)
+
+		if self.bridge.connected():
+			self.bridge.neighbor_deals(coords, title, text, mayor_name, city_name, added, removed, added_text, removed_text, city_coords, city_size, neighbor_size, loaded)
+		elif isinstance(self.ui, GameMonitorUI):
+			self.ui.add_chat_info(text)
+
+
+	def show_loaded_neighbor_changes(self) -> None:
+		"""
+		When the game has loaded a city, tells the player about the connections and deals its neighbours made with it since it was last saved, which SC4 built or added when it loaded the city.
+		"""
+
+		path = self.loaded_city_path
+		self.loaded_city_path = None
+		if not path or not self.bridge.connected():
+			return
+
+		try:
+
+			region_path = Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name
+			with SC4Savegame(region_path / PureWindowsPath(path).name, error_callback=None) as savegame:
+				open_city = savegame.get_SC4ReadRegionalCity()
+			city_coords = (open_city["tileXLocation"], open_city["tileYLocation"])
+			open_x = city_coords[0] * 64
+			open_z = city_coords[1] * 64
+			open_size = open_city["citySizeX"] * 64
+
+			# Its deals as the player last pushed or loaded it, since the savegame may already have the ones the server wrote
+			# into it since. From now on, it's as it was loaded. Only if it's the player's city: what another mayor did with
+			# theirs since the player last looked at it isn't news to the player, not even once they take it over
+			key = (region_path.name.lower(), city_coords)
+			own_city = open_city
+			entry = self.get_city_entry(path)
+			if entry and self.is_own(entry.get("owner")):
+				own_city = self.own_city_views.get(key, open_city)
+				self.own_city_views[key] = open_city
+				self.save_own_city_deals()
+
+			# The connections neighbours made to the city, which wait for it in its savegame until SC4 builds them when it loads it: the last change at each cell, if it's an addition
+			changes = {}
+			for pending in open_city["pendingConnections"] or []:
+				connection_type, x, z, added = struct.unpack("<LllB", pending)
+				changes[(connection_type, x, z)] = added
+			pending_connections = [connection for connection, added in changes.items() if added and connection[0] in self.CONNECTION_NAMES]
+
+			for city_path in region_path.glob('*.sc4'):
+				if city_path.name.lower() == PureWindowsPath(path).name.lower():
+					continue
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					neighbor = savegame.get_SC4ReadRegionalCity()
+				neighbor_coords = (neighbor["tileXLocation"], neighbor["tileYLocation"])
+				neighbor_x = neighbor_coords[0] * 64
+				neighbor_z = neighbor_coords[1] * 64
+				neighbor_size = neighbor["citySizeX"] * 64
+
+				# Its connections among them (the cell just outside the city is in the neighbour), at the city's cell they come in at
+				connections = []
+				for connection_type, x, z in pending_connections:
+					cell_x = open_x + x
+					cell_z = open_z + z
+					if neighbor_x <= cell_x < neighbor_x + neighbor_size and neighbor_z <= cell_z < neighbor_z + neighbor_size:
+						connections.append((connection_type, min(max(x, 0), open_size - 1), min(max(z, 0), open_size - 1)))
+				if connections:
+					self.show_new_connections(neighbor_coords, city_path, connections, loaded=True)
+
+				# Its deals with the city that the city's savegame doesn't have yet, and those it has that the neighbour cancelled
+				if neighbor["neighborDeals"] is not None and own_city["neighborDeals"] is not None:
+					neighbor_deals = self.get_deals_with(neighbor, city_coords, neighbor_coords, open_city["citySizeX"], neighbor["citySizeX"])
+					own_deals = self.get_deals_with(own_city, city_coords, neighbor_coords, open_city["citySizeX"], neighbor["citySizeX"])
+					added = sorted(neighbor_deals - own_deals)
+					removed = sorted(own_deals - neighbor_deals)
+					if added or removed:
+						self.show_deal_changes(neighbor_coords, city_path, added, removed, city_coords, open_city["citySizeX"], neighbor["citySizeX"], loaded=True)
+
+		except Exception as e:
+			show_error(f"Unable to read the connections and deals of the loaded city's neighbours.\n\n{e}", no_ui=True)
+
+
+	def remember_own_cities(self, city_paths: list[Path]) -> None:
+		"""
+		Keeps the region views of the cities the server just took from the player (see `own_city_views`). They have the
+		deals added live too, as the player kept or cancelled them, so those aren't remembered apart anymore: a deal the
+		player cancelled isn't one a neighbour can call off.
+		"""
+
+		self.live_deals.clear()	# only the open city has any, and it's the one pushed
+		for city_path in city_paths:
+			try:
+				with SC4Savegame(city_path, error_callback=None) as savegame:
+					city = savegame.get_SC4ReadRegionalCity()
+				self.own_city_views[(city_path.parent.name.lower(), (city["tileXLocation"], city["tileYLocation"]))] = city
+			except Exception as e:
+				show_error(e, no_ui=True)
+		self.save_own_city_deals()
+
+
+	def load_own_city_deals(self) -> dict[tuple, dict]:
+		"""
+		The deals of the player's own cities on this server as they last pushed or loaded them (see `own_city_views`), as
+		region views with only their deals. They're kept between launches, so a deal a neighbour made while the launcher
+		was closed is still news when the player loads the city.
+		"""
+
+		views = {}
+		try:
+			cities = load_json(Path(SC4MP_LAUNCHPATH) / "_Database" / "own_city_deals.json").get(self.server.server_id, {})
+			for key, deals_lists in cities.items():
+				region, x, z = key.rsplit("/", 2)
+				views[(region, (int(x), int(z)))] = {"neighborDeals": [[bytes.fromhex(deal) for deal in deals_list] for deals_list in deals_lists]}
+		except Exception as e:
+			show_error(f"Unable to load the deals of your cities.\n\n{e}", no_ui=True)
+		return views
+
+
+	def save_own_city_deals(self) -> None:
+		"""
+		Keeps the deals of `own_city_views` for the next launch (see `load_own_city_deals`).
+		"""
+
+		try:
+			path = Path(SC4MP_LAUNCHPATH) / "_Database" / "own_city_deals.json"
+			data = load_json(path)
+			cities = {}
+			for (region, coords), view in self.own_city_views.items():
+				if view["neighborDeals"] is not None:
+					cities[f"{region}/{coords[0]}/{coords[1]}"] = [[deal.hex() for deal in deals_list] for deals_list in view["neighborDeals"]]
+			data[self.server.server_id] = cities
+			update_json(path, data)
+		except Exception as e:
+			show_error(f"Unable to save the deals of your cities.\n\n{e}", no_ui=True)
+
+
+	def get_city_key(self, city_path: Path):
+		"""
+		The region (in lower case) and tile of the city in a savegame, or `None` if it can't be read. It keys
+		`loaded_hashcodes` instead of the file name, since SC4 renames a city's savegame when it first saves it.
+		"""
+
+		try:
+			with SC4Savegame(city_path, error_callback=None) as savegame:
+				city = savegame.get_SC4ReadRegionalCity()
+			return city_path.parent.name.lower(), (city["tileXLocation"], city["tileYLocation"])
+		except Exception:
+			return None
 
 
 	def get_city_hashcode(self, city_path: Path) -> str:
@@ -3905,12 +5679,19 @@ class GameMonitor(th.Thread):
 
 		# Salvage
 		salvage_directory = Path(SC4MP_LAUNCHPATH) / "_Salvage" / self.server.server_id / datetime.now().strftime("%Y%m%d%H%M%S")
+		salvage_paths = []
 		for path in save_city_paths:
 			relpath = path.relative_to(Path(SC4MP_LAUNCHPATH) / "Regions")
 			filename = salvage_directory / relpath
 			directory = filename.parent
 			directory.mkdir(exist_ok=True, parents=True)
 			shutil.copy(path, filename)
+			salvage_paths.append(filename)
+
+		# The salvage copies are what's read, hashed and sent from here on, not the savegames in the region.
+		# The game may save again (eg. an autosave) while a big push is under way,
+		# and reading a savegame for that long could send half of one save and half of the next,
+		# or make SC4 fail to write it ("Error saving city").
 
 		# Verify that all saves come from the same region
 		regions = set([save_city_path.parent.name for save_city_path in save_city_paths])
@@ -3923,21 +5704,27 @@ class GameMonitor(th.Thread):
 
 		with self.server.socket() as s:
 
-			# Send save request
-			s.save()
+			# Send save request, with the md5's of the savegames the pushed ones started from (`None` if not known, which the server handles like a push from an older launcher)
+			keys = [self.get_city_key(path) for path in salvage_paths]	# the same as the region's savegames', since the copies are in a folder named after the region
+			base_hashcodes = self.save_base_hashcodes
+			if base_hashcodes is None:
+				base_hashcodes = self.loaded_hashcodes	# an older DLL, which doesn't say when the game saves
+			s.save(base_hashcodes=[base_hashcodes.get(key) for key in keys])
+			pushed_hashcodes = [md5(path) for path in salvage_paths]
+			pushed_dates = [self.get_date(path) for path in salvage_paths]
 
 			# Send region name and file sizes
 			s.send_json([
 				region,
-				[os.path.getsize(save_city_path) for save_city_path in save_city_paths]
+				[os.path.getsize(salvage_path) for salvage_path in salvage_paths]
 			])
 
 			# Send file contents
-			total_filesize = sum([save_city_path.stat().st_size for save_city_path in save_city_paths])
+			total_filesize = sum([salvage_path.stat().st_size for salvage_path in salvage_paths])
 			filesize_sent = 0
 			filesize_reported = None
-			for save_city_path in save_city_paths:
-				with open(save_city_path, "rb") as file:
+			for salvage_path in salvage_paths:
+				with open(salvage_path, "rb") as file:
 					while True:
 						data = file.read(SC4MP_BUFFER_SIZE)
 						if not data:
@@ -3947,16 +5734,60 @@ class GameMonitor(th.Thread):
 						if filesize_sent == total_filesize or filesize_reported is None or filesize_sent > filesize_reported + 100000:
 							filesize_reported = filesize_sent
 							self.report_quietly(f'Saving... ({round(filesize_sent / 1000):,}/{round(total_filesize / 1000):,}KB)')
+							self.bridge.progress(f'Saving... ({round(filesize_sent / 1000):,}/{round(total_filesize / 1000):,}KB)')
 
 			# Handle response from server
 			response = s.save_result()
 			if response == "ok":
 				self.report(self.PREFIX, f'Saved successfully at {datetime.now().strftime("%H:%M")}.', color="green") #TODO keep track locally of the client's claims
+				with self.hashcodes_lock:
+					for key, hashcode in zip(keys, pushed_hashcodes):
+						if key is None:
+							continue
+						self.loaded_hashcodes[key] = hashcode	# what the game has now
+						# A server copy the SC4MP DLL hasn't confirmed yet is older than this push,
+						# so a late confirmation mustn't make it the base again.
+						self.synced_hashcodes.pop(key, None)
+						# The game may have started saving again during this push.
+						# That save has what was pushed, so its push starts from it,
+						# unless the game got a newer server copy in between.
+						newer_base_hashcodes = self.save_base_hashcodes
+						if newer_base_hashcodes is not None and newer_base_hashcodes is not base_hashcodes and newer_base_hashcodes.get(key) == base_hashcodes.get(key):
+							newer_base_hashcodes[key] = hashcode
+					# Only forget the snapshot this push used, not a newer one the next push needs
+					if self.save_base_hashcodes is base_hashcodes:
+						self.save_base_hashcodes = None
+				for path, date in zip(save_city_paths, pushed_dates):
+					if date is not None:
+						self.pushed_dates[path] = date
 				self.set_overlay_state("saved")
 				shutil.rmtree(salvage_directory) #TODO make configurable
+				self.save_offline_regions(save_city_paths)
+				self.remember_own_cities(save_city_paths)	# only once the server took them, since then they're the player's
+
+				# The open city is the player's now (eg. one they took over), so it's autosaved from now on
+				saved_path = self.bridge.saved_path
+				if saved_path and PureWindowsPath(saved_path).name.lower() in [path.name.lower() for path in save_city_paths]:
+					self.bridge.autosave(saved_path)
 			else:
 				self.report(self.PREFIX + "[WARNING] ", f"Save push failed! {response}", color="red")
 				self.set_overlay_state("not-saved")
+
+
+	def save_offline_regions(self, city_paths: list[Path]) -> None:
+		"""Updates the local copy of the regions with savegames the player saved or downloaded (see `update_offline_regions`)."""
+
+		if not sc4mp_config["STORAGE"]["offline_regions"]:
+			return
+
+		try:
+			regions_path = Path(SC4MP_LAUNCHPATH) / "Regions"
+			file_table = [(self.cities[path], path.stat().st_size, path.relative_to(regions_path).as_posix()) for path in city_paths]
+		except Exception as e:
+			print(f"[WARNING] Unable to update the offline regions. {e}")
+			return
+
+		update_offline_regions(self.server, file_table)
 
 
 	def backup_city(self, city_path: Path) -> None:
@@ -3976,6 +5807,27 @@ class GameMonitor(th.Thread):
 			self.ui.label.config(fg=color)
 		print(prefix + text)
 
+		# Results (green) are also sent to the game, and failures (red) pop up there, since the player needs to know their city wasn't saved
+		if color == "red":
+			title, body = self.get_alert(text)
+			self.bridge.alert(text, title, body, color=GameBridge.RESULT_COLORS[color])
+		elif color == "green":
+			self.bridge.notify(text, color=GameBridge.RESULT_COLORS[color])
+
+
+	def get_alert(self, text: str) -> tuple[str, str]:
+		"""Returns the title and text of the dialog the game shows for a failure reported as `text`, saying what happened to the player's city. Every push first copies the cities to the `_Salvage` folder, which is only cleared when the server takes them."""
+
+		if text == "Save push failed! Server unreachable.":
+			return "Server unreachable", "Your city failed to save because the server is currently unreachable.\n\nNo progress has been lost. You can continue playing normally. Try saving again once you reconnect to the server.\n\nIf you need to leave the server, you can also salvage your save when you rejoin by importing the city."
+		if text == "Save push failed! Unexpected client-side error.":
+			return "Save failed", "Something went wrong sending your city to the server.\nIt's still saved on your computer, so save again to retry."
+		if text == "Save push failed! Too many regions.":
+			return "Save failed", "Cities from more than one region were saved at once, which the server doesn't take.\nA copy of them is kept in SC4MP's _Salvage folder."
+		if text.startswith("Save push failed! "):
+			return "Save failed", text[len('Save push failed! '):]	# as the server said it
+		return "SC4MP", text
+
 
 	def report_quietly(self, text):
 
@@ -3984,14 +5836,49 @@ class GameMonitor(th.Thread):
 
 
 	def set_overlay_state(self, state):
+		self.overlay_state = state
 		if self.overlay_ui is not None:
 			self.overlay_ui.set_state(state)
+		self.bridge.status(state)	# the save status in the game's chat panel too
+
+
+	def get_status(self):
+		"""Returns the save status shown in the game monitor, the game overlay and the game's chat panel, to show again with `set_status`."""
+
+		label = None
+		if self.ui is not None:
+			label = (self.ui.label['text'], self.ui.label['fg'])
+		return label, self.overlay_state, self.bridge.last_status
+
+
+	def set_status(self, status):
+		"""Shows a save status from `get_status` again, as it was (eg. "Saved" with the time it was saved)."""
+
+		label, overlay_state, bridge_status = status
+		if label is not None and self.ui is not None:
+			self.ui.label['text'] = label[0]
+			self.ui.label.config(fg=label[1])
+		self.overlay_state = overlay_state
+		if overlay_state is not None and self.overlay_ui is not None:
+			self.overlay_ui.set_state(overlay_state)
+		if bridge_status is not None:
+			with self.bridge._send_lock:
+				self.bridge.last_status = bridge_status
+			self.bridge.send(bridge_status)
+
+
+	def set_connected_state(self):
+
+		if self.guest:
+			self.bridge.status("guest")
+		else:
+			self.bridge.status("connected")
 
 
 class EventListener(th.Thread):
 
 
-	MAX_EVENTS = 1000
+	MAX_EVENTS = 10000	# more than a server's chat history
 	RETRY_DELAY = 5			# seconds to wait before reconnecting
 	MAX_RETRY_DELAY = 300	# the delay doubles up to this while reconnecting fails (eg. servers without the `Subscr` command)
 
@@ -4043,7 +5930,7 @@ class EventListener(th.Thread):
 
 		except Exception as e:
 
-			show_error(f"An unexpected error occurred in the event listener thread.\n\n{e}")
+			show_error(f"An unexpected error occurred in the event listener thread.\n\n{e}", no_ui=True)	# never show a popup because of an event
 
 		finally:
 
@@ -4065,6 +5952,12 @@ class EventListener(th.Thread):
 		return self._socket is not None
 
 
+	def connected(self):
+		"""Whether the listener is subscribed to the server (the server sends something every 5 seconds, so a lost connection is noticed within the socket's timeout)."""
+
+		return self._connected()
+
+
 	def _disconnect(self):
 
 		if self._connected():
@@ -4080,28 +5973,653 @@ class EventListener(th.Thread):
 
 
 	def pop(self, target_event_type=None) -> tuple[str, dict] | None:
+		"""Returns the oldest event of the given type (or one of the given types, if a tuple), or any type if `None`."""
+
+		if isinstance(target_event_type, str):
+			target_event_type = (target_event_type,)
 
 		with self._lock:
 			for index in range(len(self._events)):
 				event: dict = self._events[index]
 				event_type: str = event.get('event') or ''
-				if not target_event_type or target_event_type == event_type:
+				if not target_event_type or event_type in target_event_type:
 					self._events.pop(index)
 					return event_type, event
 
 		return None
 
 
+class GameBridge(th.Thread):
+	"""Talks to the SC4MP DLL (`sc4mp.dll`) running inside SimCity 4.
+
+	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
+
+	The game starts after the player joins, so when the DLL connects it's sent the server's name, the last status and the last few lines again, with `history` set, to fill its chat panel.
+
+	Everything keeps working without the DLL (eg. when the game is started through Steam), since the game monitor still watches the savegame files.
+	"""
+
+
+	MAX_LINE_LENGTH = 65536
+
+	# How long a push of the claims waits for more to be asked for, which it then covers
+	CLAIMS_DELAY = 2
+
+	# As many rows as the DLL's chat panel keeps to scroll back through (kMaxLines), so joining fills its history
+	RECENT_LINES = 200
+
+	# The colors of save results in the game's chat, the DLL's green and red status icons' (GREEN and RED in its tools/make-ui-images.py)
+	RESULT_COLORS = {"green": "#2ea043", "red": "#ce3434"}
+
+	# The states the DLL has icons for, with the labels it shows for them
+	STATUS_STATES = ("saving", "saved", "failed", "not_saved", "connected", "disconnected", "refreshing", "refreshed", "guest")
+	STATUS_TEXTS = {
+		"saving": "Saving...",
+		"saved": "Saved",
+		"not_saved": "Not saved",
+		"failed": "Save failed",
+		"connected": "Connected",
+		"disconnected": "Disconnected",
+		"refreshing": "Refreshing...",
+		"refreshed": "Refreshed",
+		"guest": "Guest",
+	}
+
+
+	def __init__(self, game_monitor):
+
+		super().__init__(daemon=True)
+
+		self.game_monitor: GameMonitor = game_monitor
+
+		# Only accept connections from this computer, on any free port
+		self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+		self.listener.bind(("127.0.0.1", 0))
+		self.listener.listen(1)
+		self.listener.settimeout(1)	# so `stop()` is noticed while waiting
+		self.port = self.listener.getsockname()[1]
+
+		self._socket = None
+		self._send_lock = th.Lock()
+		self._claims_lock = th.Lock()	# so two pushes of the claims don't interleave
+		self._claims_pending_lock = th.Lock()
+		self._claims_pending = False	# a push of the claims is about to start, which covers more asked for meanwhile
+		self._stopping = th.Event()
+
+		# Set when the game finishes saving a city, so the game monitor checks the savegames right away
+		self.saved = th.Event()
+
+		# Whether the game is writing a save right now (between `pre_save` and `saved`)
+		self.saving = False
+
+		# The savegame the game last saved, if the DLL says (older DLLs don't)
+		self.saved_path = None
+
+		# The city open in game, or `None` in the region view
+		self.city = None
+		self.open_city_path = None	# the savegame of the city open in game, as the SC4MP DLL reported it
+
+		# The last lines for the game, including the ones from before it connected, to send again when it connects
+		self.recent = deque(maxlen=self.RECENT_LINES)
+
+		# The last save status, also sent again when the game connects
+		self.last_status = None
+
+		# Whether the last save failed (see `status`)
+		self.save_failed = False
+
+
+	def run(self):
+
+		try:
+
+			set_thread_name("BrdgThread", enumerate=False)
+
+			print(f"- waiting for the SC4MP DLL on port {self.port}")
+
+			while not self._stopping.is_set():
+
+				try:
+					connection, _ = self.listener.accept()
+				except socket.timeout:
+					continue
+				except OSError:
+					break	# stopped
+
+				connection.settimeout(None)
+
+				with self._send_lock:
+					self._socket = connection
+
+				try:
+					self.receive(connection)
+				except OSError as e:
+					print(f"[WARNING] Lost the connection to the SC4MP DLL. {e}")
+				finally:
+					with self._send_lock:
+						self._socket = None
+					connection.close()
+					self.saving = False	# a save that was in progress won't be reported anymore
+					print("- the SC4MP DLL disconnected")
+
+		except Exception as e:
+
+			show_error(f"An unexpected error occurred in the SC4MP DLL bridge.\n\n{e}", no_ui=True)
+
+
+	def receive(self, connection):
+
+		with connection.makefile("rb") as file:
+			while True:
+
+				line = file.readline(self.MAX_LINE_LENGTH)
+				if not line:
+					return	# the game closed
+
+				try:
+					message = json.loads(line.decode("utf-8", errors="replace"))
+				except ValueError:
+					print(f"[WARNING] Ignored a message from the SC4MP DLL that isn't JSON: {line[:200]}")
+					continue
+
+				if not isinstance(message, dict):
+					continue
+
+				# A bad message is logged, never shown as an error
+				try:
+					self.handle(message)
+				except Exception as e:
+					show_error(f"Unable to handle a message from the SC4MP DLL.\n\n{e}", no_ui=True)
+
+
+	def handle(self, message: dict) -> None:
+
+		def text(key):
+			value = message.get(key)
+			if isinstance(value, str):
+				return value
+			return ""
+
+		message_type = text('type')
+		name = text('name')
+
+		if message_type == 'hello':
+			print(f"- the SC4MP DLL {text('version')} connected")
+			self.send_recent()
+			self.push_claims()
+
+		elif message_type == 'region_loaded':
+			print(f'- the game loaded the region "{name}"')
+			self.city = None
+			self.open_city_path = None
+			self.game_monitor.show_city(None)
+			self.push_claims()
+
+		elif message_type == 'city_loaded':
+			print(f'- the game loaded the city "{name}"')
+			self.city = name
+			self.open_city_path = text('path') or None
+			self.game_monitor.show_city(name)
+			# On its own, so the warnings below still come if the savegame can't be read
+			try:
+				self.game_monitor.set_loaded_hashcode(text('path'))
+			except Exception as e:
+				show_error(f"Unable to read the savegame the game loaded.\n\n{e}", no_ui=True)
+			self.game_monitor.live_deals.clear()	# they were the city open before
+			self.game_monitor.sent_synced_hashcode = None	# so the same server copy can be confirmed again if the city gets it once more (eg. after reloading it)
+			self.game_monitor.loaded_city_path = text('path') or None	# the game monitor tells the player what the neighbours did since the city was saved
+			self.guard(text('path'), name)
+
+		elif message_type == 'city_established':
+			print(f'- the player established the city "{name}"')
+			self.city = name
+			self.game_monitor.show_city(name)
+			self.claim_established(text('path'), name)
+
+		elif message_type == 'city_exited':
+			print(f'- the game is exiting the city "{name}"')
+			self.city = None
+			self.open_city_path = None
+			self.game_monitor.open_city_key = None
+			self.game_monitor.live_deals.clear()	# they were this city's, which is closed now
+			self.game_monitor.show_city(None)
+
+		elif message_type == 'pre_save':
+			print(f'- the game is saving "{name}"')
+			self.saved_path = None
+			self.saving = True
+			self.game_monitor.start_saving()
+
+		elif message_type == 'saved':
+			self.saved_path = text('path') or None
+			if self.saved_path:
+				self.open_city_path = self.saved_path	# SC4 renames a city's savegame when it first saves it
+				self.game_monitor.update_open_city_key(self.saved_path)
+			print(f'- the game saved "{name}" ({self.saved_path})')
+			self.saving = False
+			self.saved.set()
+
+		elif message_type == 'synced':
+			self.game_monitor.confirm_synced(text('hashcode'))
+
+		elif message_type == 'chat':
+			self.chat(text('message').strip())
+
+		elif message_type == 'command':
+			self.command(text('command').strip())
+
+		else:
+			print(f'[WARNING] Ignored a message from the SC4MP DLL with type "{message_type}"')
+
+
+	def chat(self, message: str) -> None:
+		"""Sends a chat message typed in game, in the background so the bridge keeps reading."""
+
+		if not message:
+			return
+
+		def send():
+			try:
+				self.game_monitor.send_chat(message)
+			except Exception as e:
+				show_error(e, no_ui=True)
+				self.notify(f"Your message wasn't sent. {e}")	# in the chat, where the player is looking, rather than a dialog
+
+		th.Thread(target=send, daemon=True).start()
+
+
+	def command(self, command: str) -> None:
+		"""Answers a `sc4mp <command>` cheat code."""
+
+		print(f'- the player ran "sc4mp {command}" in game')
+
+		if command == 'status':
+			lines = [f"Server: {self.game_monitor.server.server_name}"]
+			if self.game_monitor.ping is None:
+				lines.append("Disconnected")
+			else:
+				lines.append(f"Ping: {self.game_monitor.ping}ms")
+			if self.city:
+				lines.append(f"City: {self.city}")
+			if self.game_monitor.ui is not None:
+				lines.append(f"Status: {self.game_monitor.ui.label['text']}")
+			self.alert("\n".join(lines))
+		elif command == 'help':
+			self.alert("Press Enter in game to chat. Messages starting with / run these commands, eg. /status.\n\nSC4MP cheat codes:\n\nsay <message>: send a chat message\nsc4mp status: show the server and save status")
+		else:
+			self.alert(f'Unknown command "{command}". Type "sc4mp help" for help.')
+
+
+	def push_claims(self) -> None:
+		"""Sends the DLL the cities that belong to other mayors (see `GameMonitor.get_claims`), so it warns the moment one opens, before the game asks to reconcile the edges. A `claims_reset` is followed by one `claim` per city, since the DLL reads only flat JSON objects. In the background, since it asks the server. `guard` still checks each city as it opens, for claims made since."""
+
+		# Pushes asked for close together (eg. when the DLL connects and then loads a region) are done once
+		with self._claims_pending_lock:
+			if self._claims_pending:
+				return
+			self._claims_pending = True
+
+		def push():
+			time.sleep(self.CLAIMS_DELAY)
+			with self._claims_lock:
+				with self._claims_pending_lock:
+					self._claims_pending = False
+				try:
+					claims = self.game_monitor.get_claims()
+				except Exception as e:
+					show_error(f"Unable to list the cities that belong to other mayors.\n\n{e}", no_ui=True)
+					return
+				self.send({'type': 'claims_reset'})
+				for claim in claims:
+					self.send(dict(claim, type='claim'))
+			print(f"- sent the DLL {len(claims)} cities that belong to other mayors")
+
+		th.Thread(target=push, daemon=True).start()
+
+
+	def guard(self, path: str, name: str) -> None:
+		"""Warns the player in game if the city they opened (saved at `path`) belongs to another mayor, so they know before playing that their saves won't be kept. Checked in the background, since it asks the server, so the bridge keeps reading.
+
+		If instead the player is taking the city over (see `GameMonitor.is_takeover`), the DLL is sent a `takeover` with the player's `mayor` name, which it gives the city, so the next save has it."""
+
+		if not path:
+			return	# an older DLL, which doesn't send the savegame's path
+
+		def check():
+			try:
+				entry = self.game_monitor.get_city_entry(path)
+				owner = self.game_monitor.get_tile_owner(entry)
+			except Exception as e:
+				show_error(f"Unable to check who owns the city the game opened.\n\n{e}", no_ui=True)
+				return
+			if owner is None:
+				try:
+					limit_reached = self.game_monitor.is_claim_limit_reached(path, entry)
+				except Exception as e:
+					show_error(f"Unable to check the claim limit of the city the game opened.\n\n{e}", no_ui=True)
+					limit_reached = False
+				if self.game_monitor.is_takeover(entry):
+					self.take_over(path, name, entry["mayor_name"])
+					if limit_reached:
+						self.warn_claim_limit(name)	# not asked to claim it, since the save would be refused
+					else:
+						self.ask_to_claim(path, name, entry)
+				elif entry and self.game_monitor.is_own(entry.get("owner")):
+					self.autosave(path)	# the player's own city
+				elif limit_reached:
+					self.warn_claim_limit(name)
+				return
+			print(f'- "{name}" belongs to {owner}, warning the player')
+			self.send({'type': 'guard', 'owner': owner, 'city': name, 'path': path})	# only the warning, not a line in chat too
+
+		th.Thread(target=check, daemon=True).start()
+
+
+	def autosave(self, path: str, now: bool = False) -> None:
+		"""
+		Has the DLL save the open city (saved at `path`), which is the player's, every so often without the save dialog, if
+		the player wants it to (see the `autosave` setting), and right away with `now`. The saves are pushed like any
+		other.
+		"""
+
+		if not path or not sc4mp_config["GENERAL"]["autosave"] or self.game_monitor.guest:
+			return
+		print(f'- autosaving "{PureWindowsPath(path).name}" every {sc4mp_config["GENERAL"]["autosave_interval"]} minutes')
+		self.send({'type': 'autosave', 'path': path, 'minutes': max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1), 'now': now})
+
+
+	def ask_to_claim(self, path: str, name: str, entry: dict) -> None:
+		"""
+		Has the DLL ask the player whether to claim the city they opened (saved at `path`), which another mayor founded
+		(its `entry` in the region's database) and whose claim expired or who never claimed it. If they do, the DLL saves
+		it right away, so it's claimed without saving by hand, and then autosaves it (see `autosave`).
+		"""
+
+		if entry.get("owner") is None:
+			text = f"{name} isn't claimed by anyone."
+		else:
+			text = f"Mayor {entry['mayor_name']}'s claim on {name} has expired."
+		text += " Claim it to make it yours."
+		minutes = 0
+		if sc4mp_config["GENERAL"]["autosave"]:
+			minutes = max(int(sc4mp_config["GENERAL"]["autosave_interval"]), 1)
+
+		print(f'- asking the player whether to claim "{name}"')
+		self.send({'type': 'claim_prompt', 'path': path, 'title': "Abandoned city", 'text': text, 'minutes': minutes})
+
+
+	def claim_established(self, path: str, name: str) -> None:
+		"""
+		Saves a city the player just established (saved at `path`) right away, so it's claimed without saving by hand, then
+		autosaves it (see `autosave`). Not one another mayor has claimed, nor one in a region where the player is at the
+		claim limit, since the server would refuse every save. Checked in the background, since it asks the server.
+		"""
+
+		if not path:
+			return	# an older DLL, which doesn't send the savegame's path
+
+		def limit_reached(entry):
+			try:
+				return self.game_monitor.is_claim_limit_reached(path, entry)
+			except Exception as e:
+				show_error(f"Unable to check the claim limit of the city the player established.\n\n{e}", no_ui=True)
+				return False	# like `guard`, so a failed check doesn't keep the player's city from being claimed
+
+		def check():
+
+			# A city established on a tile that had no savegame (eg. in a region without placeholder cities) has none until it's first saved. Then no other mayor can have claimed it
+			if not (Path(SC4MP_LAUNCHPATH) / "Regions" / PureWindowsPath(path).parent.name / PureWindowsPath(path).name).exists():
+				if not limit_reached(None):
+					self.autosave(path, now=True)
+				return
+
+			try:
+				entry = self.game_monitor.get_city_entry(path)
+				owner = self.game_monitor.get_tile_owner(entry)
+			except Exception as e:
+				show_error(f"Unable to check who owns the city the player established.\n\n{e}", no_ui=True)
+				return
+			if owner is None and not limit_reached(entry):
+				self.autosave(path, now=True)
+
+		th.Thread(target=check, daemon=True).start()
+
+
+	def warn_claim_limit(self, name: str) -> None:
+		"""
+		Tells the player in game that they're at the region's claim limit, so the city they opened (`name`), which isn't theirs, won't be saved to the server if they found or take over a city there.
+		"""
+
+		max_region_claims = self.game_monitor.server.max_region_claims
+		cities = "1 city"
+		if max_region_claims != 1:
+			cities = f"{max_region_claims} cities"
+		print(f'- the player is at the claim limit, warning them about "{name}"')
+		self.alert(f"You've reached this region's claim limit ({cities}), so a city you found here won't be saved to the server.", title="Claim Limit Reached", body=f"You already have {cities} in this region, which is as many as this server allows.\nA city you found or take over here won't be saved to the server.")
+
+
+	def take_over(self, path: str, name: str, old_mayor_name: str) -> None:
+		"""Has the DLL give the city the player is taking over (saved at `path`) the player's mayor name instead of `old_mayor_name`."""
+
+		try:
+			mayor_name = self.game_monitor.get_mayor_name()
+		except Exception as e:
+			show_error(f"Unable to find the player's mayor name.\n\n{e}", no_ui=True)
+			return
+
+		if not mayor_name:
+			print(f'- taking over "{name}" from {old_mayor_name}, but its mayor name is kept, since the player has no city on this server and SimCity 4.cfg has no mayor name')
+			return
+		if mayor_name == old_mayor_name:
+			return	# eg. both are SC4's default, "Defacto"
+
+		print(f'- taking over "{name}" from {old_mayor_name}, setting its mayor name to {mayor_name}')
+		self.send({'type': 'takeover', 'path': path, 'mayor': mayor_name})
+
+
+	def neighbor_connections(self, coords: tuple, title: str, text: str, advisor: str, mayor: str, city: str, networks: str, cell_x: int, cell_z: int, loaded: bool = False) -> None:
+		"""
+		Tells the game that a neighbour built new connections to the open city, so the SC4MP DLL builds the open city's end of them.
+
+		- `coords`: the neighbour's tile
+		- `advisor`: who tells the player: "road", "highway", "rail", "subway", "monorail", "power", "water",
+		  or "transportation" for other networks. Sent once per advisor.
+		- `mayor`, `city`: the neighbour's mayor and city
+		- `networks`: what they built (eg. "a road")
+		- `cell_x`, `cell_z`: the open city's cell where one of them comes in, which the advice links to
+		- `text`: the line for chat, only with the first advisor
+		- `title`: the title of the notice that shows `text` if the advisor can't say it
+		- `loaded`: the city was loaded with them, so they're already built and only the advisor speaks
+		"""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_connections', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'advisor': advisor, 'mayor': mayor, 'city': city, 'networks': networks, 'cell_x': cell_x, 'cell_z': cell_z, 'loaded': loaded})
+
+
+	def neighbor_connections_removed(self, coords: tuple, text: str, connections: list[tuple[int, int, int]]) -> None:
+		"""
+		Tells the game that the open city's neighbour at `coords` removed its end of `connections` to it, as the open
+		city's own end of them (`(type, x, z)`), so the SC4MP DLL removes them, then shows `text` in chat.
+		"""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_connections_removed', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'text': text, 'connections': ";".join(f"{connection_type},{x},{z}" for connection_type, x, z in connections)})
+
+
+	def synced(self, hashcode: str) -> None:
+		"""
+		Asks the SC4MP DLL to answer once the game has what was sent before (see `GameMonitor.confirm_synced`).
+		"""
+
+		self.send({'type': 'synced', 'hashcode': hashcode})
+
+
+	def neighbor_saved(self, region: str, coords: tuple) -> None:
+		"""
+		Tells the game that the savegame of the city at `coords` in `region` was replaced, if a city in that region is
+		open, so the SC4MP DLL reloads it and the open city sees what changed there (eg. power to spare for a deal)
+		straight away.
+		"""
+
+		if not self.open_city_path or PureWindowsPath(self.open_city_path).parent.name.lower() != region.lower():
+			return
+		self.send({'type': 'neighbor_saved', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1]})
+
+
+	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:
+		"""
+		Tells the game that a neighbour made new deals with the open city or cancelled some, so the SC4MP DLL adds or cancels them.
+
+		- `coords`: the neighbour's tile
+		- `added`, `removed`: the types of the new and cancelled deals, from the open city's side
+		- `mayor`, `city`: the neighbour's mayor and city, whom the utilities advisor names
+		- `added_text`, `removed_text`: what the advisor says they offered, or called off
+		- `city_coords`, `city_size`, `neighbor_size`: the open city's tile, and both cities' sizes in tiles
+		- `text`: the line for chat
+		- `title`: the title of the notice that shows `text` if the advisor can't say it
+		- `loaded`: the city was loaded with them, so the game already has them and only the advisor speaks
+		"""
+
+		if not self.open_city_path:
+			return
+		self.send({'type': 'neighbor_deals', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1], 'title': title, 'text': text, 'mayor': mayor, 'city': city, 'added': ",".join(f"{deal_type:08x}" for deal_type in added), 'removed': ",".join(f"{deal_type:08x}" for deal_type in removed), 'added_text': added_text, 'removed_text': removed_text, 'city_x': city_coords[0], 'city_z': city_coords[1], 'city_size': city_size, 'neighbor_size': neighbor_size, 'loaded': loaded})
+
+
+	def notify(self, text: str, history: bool = False, name: Optional[str] = None, color: Optional[str] = None, own: bool = False, time: Optional[float] = None) -> None:
+		"""Sends a chat message or save result to the game, and keeps it to send again when the game connects. A save result can have a `color` (see `RESULT_COLORS`), which the game shows it in. `history` marks old lines (eg. chat from before the player joined), which the game doesn't count as new. Chat comes with the player's `name`, which starts `text`, and its `color` in the Chat tab (eg. "#2e7d32"), so the game shows the name in the same color. `own` marks the player's own messages (sent as `self`), whose name the game follows with "(You)". `time` is when a chat message was sent (seconds since the epoch), so the game shows which day it's from."""
+
+		message = {'type': 'notify', 'text': text}
+		if name is not None:
+			message['name'] = name
+		if color is not None:
+			message['color'] = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+		if own:
+			message['self'] = True
+		if time is not None:
+			message['time'] = int(time)
+
+		with self._send_lock:
+			self.recent.append(message)
+
+		if history:
+			message = dict(message, history=True)
+		self.send(message)
+
+
+	def status(self, state: str) -> None:
+		"""Sends the save status (a game overlay state, or one of `STATUS_STATES`) and a short label for it (eg. "Saved 13:01") to the game, which shows them in the chat panel's title bar."""
+
+		# The game overlay calls a failed save "not-saved", which the game shows in red
+		if state == "not-saved":
+			state = "failed"
+
+		# A failed save stays shown, so the player knows their city isn't on the server, until the server is reconnected or a save gets through
+		if state == "failed":
+			self.save_failed = True
+		elif state in ("saved", "connected", "guest"):
+			self.save_failed = False
+		elif self.save_failed and state != "saving":
+			state = "failed"
+
+		text = self.STATUS_TEXTS.get(state, "")
+		if state in ("saved", "refreshed"):
+			text = f"{text} {datetime.now().strftime('%H:%M')}"
+
+		message = {'type': 'status', 'state': state, 'text': text}
+		with self._send_lock:
+			self.last_status = message
+		self.send(message)
+
+
+	def progress(self, text: str) -> None:
+		"""Sends how far a save push is (eg. "Saving... (120/3,456KB)") to the game, which shows it as the chat panel's last line, replacing the one before, without keeping it in the chat. An empty `text` clears it. Older DLLs ignore it."""
+
+		self.send({'type': 'progress', 'text': text})
+
+
+	def refresh(self, text: str, percent: int = -1) -> None:
+		"""
+		Sends how far the region refresh is (eg. "Refreshing regions... (42%)", and `percent` from 0 to 100, or -1 when it
+		can't tell yet) to the game, which shows it in a notice like the refresh window, in the game instead of over it. An
+		empty `text` removes it. Older DLLs ignore it.
+		"""
+
+		self.send({'type': 'refresh', 'text': text, 'percent': percent})
+
+
+	def send_recent(self) -> None:
+		"""Sends the server's name, the last status and the last lines again, eg. when the game connects. The lines are marked as history so they aren't shown as new."""
+
+		server = getattr(self.game_monitor, 'server', None)
+		if server is not None:
+			self.send({'type': 'server', 'name': server.server_name})
+
+		with self._send_lock:
+			messages = list(self.recent)
+			last_status = self.last_status
+		if last_status is not None:
+			self.send(last_status)
+		for message in messages:
+			self.send(dict(message, history=True))
+
+
+	def alert(self, text: str, title: Optional[str] = None, body: Optional[str] = None, color: Optional[str] = None) -> None:
+		"""Sends something the player needs to see to the game, which shows it in a dialog with `title` and `body` (lines separated by "\\n"), and puts `text` in chat, in `color` if given (eg. "#ce3434"). Older DLLs show `text` in a message box."""
+
+		message = {'type': 'alert', 'text': text}
+		if title is not None:
+			message['title'] = title
+		if body is not None:
+			message['body'] = body
+		if color is not None:
+			message['color'] = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+		self.send(message)
+
+
+	def connected(self) -> bool:
+		"""Whether the SC4MP DLL is connected."""
+
+		with self._send_lock:
+			return self._socket is not None
+
+
+	def send(self, message: dict) -> None:
+
+		with self._send_lock:
+			if self._socket is None:
+				return	# the DLL isn't connected, so there's no one to tell
+			try:
+				self._socket.sendall((json.dumps(message) + "\n").encode())
+			except OSError as e:
+				print(f"[WARNING] Unable to send a message to the SC4MP DLL. {e}")
+
+
+	def stop(self):
+
+		self._stopping.set()
+		self.listener.close()
+		with self._send_lock:
+			if self._socket is not None:
+				try:
+					self._socket.shutdown(socket.SHUT_RDWR)	# wakes up `receive()`
+				except OSError:
+					pass
+
+
 class GameLauncher(th.Thread):
 
 
 
-	def __init__(self):
-
+	def __init__(self, bridge_port=None):
+		
 		super().__init__()
 
 		global sc4mp_game_launcher
 		sc4mp_game_launcher = self
+
+		self.bridge_port = bridge_port
 
 		self.game_running = True
 		self.setDaemon(True)
@@ -4113,7 +6631,7 @@ class GameLauncher(th.Thread):
 
 			set_thread_name("GlThread", enumerate=False)
 
-			start_sc4()
+			start_sc4(self.bridge_port)
 
 		except Exception as e:
 
@@ -4130,17 +6648,33 @@ class GameLauncher(th.Thread):
 class RegionsRefresher(th.Thread):
 
 
-	def __init__(self, ui, server):
+	RETRY_DELAY = 5	# seconds to wait before trying again when refreshing fails
+
+
+	def __init__(self, ui, server, bridge=None):
 
 		th.Thread.__init__(self)
 
 		self.ui = ui
 		self.server = server
+		self.bridge = bridge	# when given, the progress is also sent to the game, which shows it in a notice
+		self.bridge_percent = -1	# how far the game's notice was last told the refresh is (-1 before it's known)
 
 		self.setDaemon(True)
 
 
 	def run(self):
+
+		# The game monitor also runs this on its own thread (eg. while the game is open),
+		# so that thread gets its name back after, or the log would show its lines as the refresher's
+		previous_thread_name = th.current_thread().name
+		try:
+			self.refresh_regions()
+		finally:
+			th.current_thread().name = previous_thread_name
+
+
+	def refresh_regions(self):
 
 
 		while sc4mp_game_launcher.game_running:
@@ -4157,11 +6691,14 @@ class RegionsRefresher(th.Thread):
 
 				# Purge the region directories
 				for region in self.server.regions:
-					purge_directory(destination / region)
+					purge_directory(region)
 
 				# Receive file table
 				with self.server.socket() as s:
 					file_table = s.regions_table()
+
+				# For the local copy of the regions (see `update_offline_regions`)
+				regions_file_table = file_table
 
 				# Get total download size
 				size = sum([entry[1] for entry in file_table])
@@ -4227,6 +6764,10 @@ class RegionsRefresher(th.Thread):
 				file_table = ft
 
 
+				# Measure the cache once, rather than before every file, since it can hold thousands of files
+				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				cache_size = directory_size(cache_directory)
+
 				# Receive files
 				with self.server.socket() as s:
 
@@ -4261,19 +6802,21 @@ class RegionsRefresher(th.Thread):
 						d.unlink(missing_ok=True)
 
 						# Delete the cache file if it exists
+						if t.exists():
+							cache_size -= t.stat().st_size
 						t.unlink(missing_ok=True)
 
 						# Delete cache files if cache too large to accomadate the new cache file
-						cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
-						while any(cache_directory.iterdir()) and directory_size(cache_directory) > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+						while any(cache_directory.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
 							random_cache = random.choice(list(cache_directory.iterdir()))
+							cache_size -= random_cache.stat().st_size
 							random_cache.unlink()
+						cache_size += filesize
 
 						# Receive the file. Write to both the destination and cache
 						filesize_read = 0
 						with d.open("wb") as dest, t.with_name(t.name + ".tmp").open("wb") as cache:
 							for chunk in chunks:
-								filesize_remaining = filesize - filesize_read
 								for file in [dest, cache]:
 									file.write(chunk)
 								filesize_read += len(chunk)
@@ -4289,9 +6832,12 @@ class RegionsRefresher(th.Thread):
 				# Report
 				self.report("", "Refreshing regions...")
 
+				# Before the region configs are changed
+				update_offline_regions(self.server, regions_file_table, complete=True)
+
 				# Prep region configs
 				for region in self.server.regions:
-					prep_region_config(destination / region / "region.ini")
+					prep_region_config(region / "region.ini")
 
 				# Report
 				self.report("", "Done.")
@@ -4305,6 +6851,8 @@ class RegionsRefresher(th.Thread):
 
 				show_error("An error occurred while refreshing regions.\n\n" + str(e), no_ui=True)
 
+				time.sleep(self.RETRY_DELAY)	# so a server that can't be reached isn't asked again and again without a pause
+
 
 	def report(self, prefix, text):
 
@@ -4313,6 +6861,9 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar.start(2)
 			self.ui.progress_bar['mode'] = "indeterminate"
 			self.ui.progress_bar['maximum'] = 100
+		# The game's bar stays where it was, so it doesn't drop back to nothing while the refresh finishes after 100%
+		if self.bridge is not None:
+			self.bridge.refresh(text, self.bridge_percent)
 		print(prefix + text)
 		#time.sleep(1) # for testing
 
@@ -4325,6 +6876,9 @@ class RegionsRefresher(th.Thread):
 			self.ui.progress_bar['mode'] = "determinate"
 			self.ui.progress_bar['value'] = value
 			self.ui.progress_bar['maximum'] = maximum
+		if self.bridge is not None:
+			self.bridge_percent = round(100 * value / maximum)
+			self.bridge.refresh(text, self.bridge_percent)
 		print(text)
 
 
@@ -4365,9 +6919,6 @@ class UI(tk.Tk):
 
 	def __init__(self):
 
-
-
-		#print("Initializing...")
 
 
 		# Init
@@ -4442,12 +6993,6 @@ class UI(tk.Tk):
 		help.add_command(label="Logs...", command=open_logs)
 		help.add_separator()
 		help.add_command(label="Feedback...", command=lambda:webbrowser.open_new_tab(SC4MP_ISSUES_URL))
-		#feedback_submenu = Menu(help, tearoff=0)
-		#feedback_submenu.add_command(label=SC4MP_FEEDBACK_LINKS[0][0], command=lambda:webbrowser.open_new_tab(SC4MP_FEEDBACK_LINKS[0][1]))
-		#feedback_submenu.add_command(label=SC4MP_FEEDBACK_LINKS[1][0], command=lambda:webbrowser.open_new_tab(SC4MP_FEEDBACK_LINKS[1][1]))
-		#for link in SC4MP_FEEDBACK_LINKS:
-		#	feedback_submenu.add_command(label=link[0], command=lambda:webbrowser.open_new_tab(link[1])) #TODO why does the github button open discord?
-		#help.add_cascade(label="Feedback", menu=feedback_submenu)
 		menu.add_cascade(label="Help", menu=help)
 
 		self.config(menu=menu)
@@ -4500,11 +7045,6 @@ class UI(tk.Tk):
 		fatal_error()
 
 
-	def to_implement(self):
-
-		tk.messagebox.showerror(title=SC4MP_TITLE, message="This feature is incomplete and will be available in future versions of the client.")
-
-
 	def general_settings(self):
 		print('"General settings..."')
 		GeneralSettingsUI()
@@ -4532,7 +7072,7 @@ class UI(tk.Tk):
 				HostUI()
 		else:
 			if messagebox.askyesno(SC4MP_TITLE, "Hosting a server requires the SC4MP Server application.\n\nWould you like to view the Github repository?"):
-				webbrowser.open_new_tab("https://github.com/kegsmr/sc4mp-server/")
+				webbrowser.open_new_tab("https://github.com/sc4multiplayer/sc4mp-server/")
 
 
 	def direct_connect(self):
@@ -4581,8 +7121,6 @@ class GeneralSettingsUI(tk.Toplevel):
 	def __init__(self):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -4594,8 +7132,8 @@ class GeneralSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 425)
-		self.minsize(450, 425)
+		self.maxsize(450, 510)
+		self.minsize(450, 510)
 		self.grid()
 		center_window(self)
 
@@ -4623,11 +7161,19 @@ class GeneralSettingsUI(tk.Toplevel):
 		self.ui_frame = tk.LabelFrame(self, text="UI")
 		self.ui_frame.grid(row=1, column=0, columnspan=1, padx=10, pady=0, sticky="nw")
 
+		# Use the legacy game monitor instead of the SC4MP DLL's chat in game
+		self.ui_frame.monitor_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["legacy_game_monitor"])
+		self.ui_frame.monitor_checkbutton = ttk.Checkbutton(self.ui_frame, text="Use legacy game monitor", onvalue=True, offvalue=False, variable=self.ui_frame.monitor_variable, command=self.update_overlay_checkbutton)
+		self.ui_frame.monitor_checkbutton.grid(row=0, column=0, columnspan=1, padx=(10,25), pady=(10,5), sticky="w")
+		self.config_update.append((self.ui_frame.monitor_variable, "legacy_game_monitor"))
+
 		# Use game overlay
 		self.ui_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["use_game_overlay"])
-		self.ui_frame.checkbutton = ttk.Checkbutton(self.ui_frame, text="Use game overlay", onvalue=True, offvalue=False, variable=self.ui_frame.checkbutton_variable)
-		self.ui_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=(10,65), pady=(10,5), sticky="w")
+		self.ui_frame.checkbutton = ttk.Checkbutton(self.ui_frame, text="Use legacy game overlay", onvalue=True, offvalue=False, variable=self.ui_frame.checkbutton_variable)
+		self.ui_frame.checkbutton.grid(row=1, column=0, columnspan=1, padx=10, pady=(5,5), sticky="w")
 		self.config_update.append((self.ui_frame.checkbutton_variable, "use_game_overlay"))
+		self.ui_frame.overlay_checkbutton = self.ui_frame.checkbutton
+		self.update_overlay_checkbutton()
 
 		# Use launcher map
 		#self.ui_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["use_launcher_map"])
@@ -4641,6 +7187,26 @@ class GeneralSettingsUI(tk.Toplevel):
 		self.ui_frame.checkbutton.grid(row=2, column=0, columnspan=1, padx=10, pady=(5,10), sticky="w")
 		self.config_update.append((self.ui_frame.checkbutton_variable, "use_fullscreen_background"))
 
+		# Autosave frame
+		self.autosave_frame = tk.LabelFrame(self, text="Autosave")
+		self.autosave_frame.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Autosave checkbutton
+		self.autosave_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["autosave"])
+		self.autosave_frame.checkbutton = ttk.Checkbutton(self.autosave_frame, text="Autosave my cities every", onvalue=True, offvalue=False, variable=self.autosave_frame.checkbutton_variable)
+		self.autosave_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=(10,5), pady=10, sticky="w")
+		self.config_update.append((self.autosave_frame.checkbutton_variable, "autosave"))
+
+		# Autosave interval spinbox
+		self.autosave_frame.spinbox = ttk.Spinbox(self.autosave_frame, from_=1, to=120, width=5)
+		self.autosave_frame.spinbox.set(sc4mp_config["GENERAL"]["autosave_interval"])
+		self.autosave_frame.spinbox.grid(row=0, column=1, columnspan=1, padx=0, pady=10, sticky="w")
+		self.config_update.append((self.autosave_frame.spinbox, "autosave_interval"))
+
+		# Autosave label
+		self.autosave_frame.label = ttk.Label(self.autosave_frame, text="minutes")
+		self.autosave_frame.label.grid(row=0, column=2, columnspan=1, padx=(5,10), pady=10, sticky="w")
+
 		# Mayors online cutoff label
 		#self.ui_frame.mayors_online_cutoff_label = tk.Label(self.ui_frame, text="Show mayors online in the past")
 		#self.ui_frame.mayors_online_cutoff_label.grid(row=0, column=0, padx=10, pady=(10,5))
@@ -4651,7 +7217,7 @@ class GeneralSettingsUI(tk.Toplevel):
 
 		# Security frame
 		self.security_frame = tk.LabelFrame(self, text="Security")
-		self.security_frame.grid(row=0, column=1, columnspan=1, rowspan=2, padx=10, pady=10, sticky="nw")
+		self.security_frame.grid(row=0, column=1, columnspan=1, rowspan=2, padx=10, pady=(10,0), sticky="nsw")
 
 		# Save server passwords checkbutton
 		self.security_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["save_server_passwords"])
@@ -4733,6 +7299,15 @@ class GeneralSettingsUI(tk.Toplevel):
 			update_config_value("GENERAL", key, data)
 
 
+	def update_overlay_checkbutton(self):
+		"""The legacy game overlay belongs to the legacy game monitor, so it's only an option when that's used."""
+
+		if self.ui_frame.monitor_variable.get():
+			self.ui_frame.overlay_checkbutton["state"] = tk.NORMAL
+		else:
+			self.ui_frame.overlay_checkbutton["state"] = tk.DISABLED
+
+
 	def ok(self):
 
 		self.update()
@@ -4756,8 +7331,6 @@ class StorageSettingsUI(tk.Toplevel):
 	def __init__(self):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -4769,8 +7342,8 @@ class StorageSettingsUI(tk.Toplevel):
 
 		# Geometry
 		self.geometry('400x400')
-		self.maxsize(450, 250)
-		self.minsize(450, 250)
+		self.maxsize(450, 320)
+		self.minsize(450, 320)
 		self.grid()
 		center_window(self)
 
@@ -4801,6 +7374,16 @@ class StorageSettingsUI(tk.Toplevel):
 		# Path label
 		self.path_frame.label = ttk.Label(self.path_frame, text='Do NOT change this to your normal launch directory, or else your plugins \nand regions will be deleted!')
 		self.path_frame.label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0,10), sticky="w")
+
+		# Offline regions frame
+		self.offline_regions_frame = tk.LabelFrame(self, text="Offline regions")
+		self.offline_regions_frame.grid(row=1, column=0, columnspan=3, padx=10, pady=0, sticky="we")
+
+		# Offline regions checkbutton
+		self.offline_regions_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["STORAGE"]["offline_regions"])
+		self.offline_regions_frame.checkbutton = ttk.Checkbutton(self.offline_regions_frame, text="Keep offline copies", onvalue=True, offvalue=False, variable=self.offline_regions_frame.checkbutton_variable)
+		self.offline_regions_frame.checkbutton.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+		self.config_update.append((self.offline_regions_frame.checkbutton_variable, "offline_regions"))
 
 		# Cache size frame
 		self.cache_size_frame = tk.LabelFrame(self, text="Cache size")
@@ -4909,8 +7492,6 @@ class SC4SettingsUI(tk.Toplevel):
 
 	def __init__(self):
 
-
-		#print("Initializing...")
 
 		# Init
 		super().__init__()
@@ -6186,8 +8767,6 @@ class AboutUI(tk.Toplevel):
 	def __init__(self):
 
 
-		#print("Initializing...")
-
 		# Init
 		super().__init__()
 
@@ -6275,9 +8854,6 @@ class ServerListUI(tk.Frame):
 
 	def __init__(self, root):
 
-
-
-		#print("Initializing...")
 
 
 		# Parameters
@@ -6501,6 +9077,13 @@ class ServerListUI(tk.Frame):
 		self.details_button.grid(row=0, column=99, columnspan=1, padx=(15,20), pady=10, sticky="se")
 
 
+		# Export button (exports the local copy of the regions, also for servers that went offline)
+
+		self.export_button = ttk.Button(self.server_options, text="Export", command=self.export)
+		self.export_button['state'] = tk.DISABLED
+		self.export_button.grid(row=0, column=98, columnspan=1, padx=(15,0), pady=10, sticky="se")
+
+
 		# Refresh / connect frame
 
 		self.refresh_connect = tk.Frame(self)
@@ -6563,8 +9146,12 @@ class ServerListUI(tk.Frame):
 		# Create the context menu
 		menu.add_command(label="Connect", command=self.connect, font=("Segoe UI", 9, "bold"))
 		menu.add_command(label="Refresh", command=self.root.refresh)
-		if "Offline" not in self.worker.servers[server_id].categories:
+		online = "Offline" not in self.worker.servers[server_id].categories
+		if online or can_export_regions(self.worker.servers[server_id]):
 			menu.add_separator()
+		if can_export_regions(self.worker.servers[server_id]):
+			menu.add_command(label="Export...", command=self.export)
+		if online:
 			menu.add_command(label="Details...", command=self.details)
 		#TODO add "View..." submenu
 		#TODO add "Sort by..." submenu
@@ -6603,6 +9190,21 @@ class ServerListUI(tk.Frame):
 	def details(self):
 
 		ServerDetailsUI(self.worker.servers[self.tree.focus()])
+
+
+	def export(self):
+
+		server_id = self.tree.focus()
+		if server_id == "":
+			return
+		server = self.worker.servers[server_id]
+		if not can_export_regions(server):
+			return
+		sync = can_sync_offline_regions(server)
+		if not sync and "last_synced" not in load_offline_regions_info(server_id):
+			show_error("The regions of this server were never completely synchronized, so they can't be exported.")
+			return
+		RegionsExportUI(server, sync)
 
 
 	def connect(self):
@@ -6661,14 +9263,423 @@ class ServerListUI(tk.Frame):
 		return super().destroy()
 
 
+class RegionsExportUI(tk.Toplevel):
+	"""Exports one region from the local copy of a server's regions (see `update_offline_regions`) as a normal SimCity 4 region, to be played single-player. If the server is online, the copy is synced first."""
+
+
+	def __init__(self, server: Server, sync: bool):
+
+		#print("Initializing...")
+
+		# Init
+		super().__init__()
+
+		# Server
+		self.server = server
+		self.server_id = server.server_id
+		self.server_name = server.server_name
+		self.sync_error = None
+		self.syncing = False
+		self.synced = False	# whether it was synchronized just now, in this window
+		self.waiting = False
+		self.exporting = False
+		self.export_error = None
+		self.wait_for_export_id = None
+		self.cancelled = False
+		self.wait_for_sync_id = None
+		self.reset_entrybox_id = None
+		self.size_downloaded = 0
+		self.download_size = 0
+
+		# Title
+		self.title(self.server_name)
+
+		# Icon
+		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
+
+		# Geometry (sized to fit, since a fixed size cuts off the buttons with some fonts and display scales)
+		self.resizable(False, False)
+		self.grid()
+
+		# Priority
+		self.grab_set()
+
+		# Key bindings
+		self.bind("<Return>", lambda event:self.ok())
+		self.bind("<Escape>", lambda event:self.destroy())
+
+		# Last synchronized label
+		self.last_synced_label = ttk.Label(self, text="", wraplength=420)
+		self.last_synced_label.grid(row=1, column=0, columnspan=3, padx=10, pady=(10,0), sticky="w")
+
+		# Progress bar (while synchronizing and exporting, always shown so the window doesn't change size)
+		self.progress_bar = ttk.Progressbar(self, orient='horizontal', mode='determinate', maximum=100)
+		self.progress_bar.grid(row=2, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Region frame
+		self.region_frame = tk.LabelFrame(self, text="Region")
+		self.region_frame.grid(row=3, column=0, columnspan=3, padx=10, pady=(10,0), sticky="we")
+
+		# Region combo box
+		self.region_frame.combo_box = ttk.Combobox(self.region_frame, width=30, state="readonly")
+		self.region_frame.combo_box.grid(row=0, column=0, columnspan=1, padx=10, pady=10, sticky="w")
+
+		# Region size label
+		self.region_frame.size_label = ttk.Label(self.region_frame, text="")
+		self.region_frame.size_label.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="w")
+		self.region_frame.combo_box.bind("<<ComboboxSelected>>", lambda event:self.update_folder_label())
+
+		# Destination frame
+		self.destination_frame = tk.LabelFrame(self, text="Destination")
+		self.destination_frame.grid(row=4, column=0, columnspan=3, padx=10, pady=10, sticky="we")
+
+		# Folder entry (the full path of the folder the region is exported to, which can't be edited, like the invite link). SimCity 4's own regions folder by default, so the region shows up in single-player
+		self.destination = Path("~/Documents/SimCity 4/Regions").expanduser()
+		self.folder_text = ""
+		self.destination_frame.entry = ttk.Entry(self.destination_frame, width=50)
+		self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(self.destination_frame.entry))
+		self.destination_frame.entry.grid(row=0, column=0, columnspan=1, padx=10, pady=10)
+
+		# Browse button
+		self.destination_frame.button = ttk.Button(self.destination_frame, text="Browse...", command=self.choose_destination)
+		self.destination_frame.button.grid(row=0, column=1, columnspan=1, padx=10, pady=10)
+
+		# Ok/Cancel frame
+		self.ok_cancel = tk.Frame(self)
+		self.ok_cancel.grid(row=99, column=0, columnspan=3, sticky="e")
+
+		# Ok button
+		self.ok_cancel.ok_button = ttk.Button(self.ok_cancel, text="Export", command=self.ok, default="active")
+		self.ok_cancel.ok_button.grid(row=0, column=0, columnspan=1, padx=0, pady=5, sticky="w")
+
+		# Close button
+		self.ok_cancel.cancel_button = ttk.Button(self.ok_cancel, text="Close", command=self.destroy)
+		self.ok_cancel.cancel_button.grid(row=0, column=1, columnspan=1, padx=10, pady=10, sticky="e")
+
+		# Sync the copy first if the server is online (and the player can get its regions), otherwise export the copy as it is
+		if sync:
+			self.syncing = True
+			self.last_synced_label["text"] = "Synchronizing regions..."
+			self.region_frame.combo_box["state"] = tk.DISABLED
+			self.destination_frame.entry["state"] = tk.DISABLED
+			self.destination_frame.button["state"] = tk.DISABLED
+			self.ok_cancel.ok_button["state"] = tk.DISABLED
+			self.progress_bar["mode"] = "indeterminate"
+			self.progress_bar.start(2)
+			th.Thread(target=self.sync, daemon=True).start()
+			self.wait_for_sync_id = self.after(100, self.wait_for_sync)
+		else:
+			self.load()
+
+		center_window(self)
+
+
+	def sync(self):
+
+		try:
+			sync_offline_regions(self.server, progress=self.report_progress, waiting=self.report_waiting)
+		except Exception as e:
+			self.sync_error = e
+			if self.cancelled:
+				print("Stopped synchronizing the offline regions, since the export window was closed.")
+		self.syncing = False
+
+
+	def report_waiting(self):
+		"""Called by the sync thread when it waits for another update of the copy (eg. an export window that was just closed) to stop. Shown in `wait_for_sync`."""
+
+		self.waiting = True
+
+
+	def report_progress(self, size_downloaded, download_size):
+		"""Called by the sync thread. The window shows it in `wait_for_sync`, since only the main thread can change the window. Stops the sync if the window was closed."""
+
+		if self.cancelled:
+			raise ClientException("Export cancelled.")
+
+		self.size_downloaded = size_downloaded
+		self.download_size = download_size
+
+
+	def wait_for_sync(self):
+
+		if self.cancelled:
+			return
+
+		if self.syncing:
+			if self.waiting and self.download_size == 0:
+				self.last_synced_label["text"] = "Waiting for the previous synchronization to stop..."
+			if self.download_size > 0:
+				percent = math.floor(100 * (self.size_downloaded / self.download_size))
+				if self.progress_bar["mode"] != "determinate":
+					self.progress_bar.stop()
+					self.progress_bar["mode"] = "determinate"
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Synchronizing regions... ({percent}%)"
+			self.wait_for_sync_id = self.after(100, self.wait_for_sync)
+			return
+
+		# Close with an error if it couldn't be synced
+		if self.sync_error is not None:
+			self.destroy()
+			show_error(f"An error occurred while synchronizing the regions.\n\n{self.sync_error}")
+			return
+
+		self.synced = True
+
+		# Left full rather than hidden, so the window doesn't change size
+		self.progress_bar.stop()
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 100
+
+		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
+		self.ok_cancel.ok_button["state"] = tk.NORMAL
+
+		self.load()
+
+
+	def load(self):
+		"""Shows the regions in the copy and when it was last synced."""
+
+		self.info = load_offline_regions_info(self.server_id)
+		self.server_name = self.info.get("server_name", self.server_name)
+
+		# Regions
+		self.regions = []
+		offline_regions_path = get_offline_regions_path(self.server_id) / "Regions"
+		if offline_regions_path.exists():
+			for region in sorted(offline_regions_path.iterdir()):
+				if (region / "region.ini").exists():
+					self.regions.append(region)
+		self.region_sizes = []
+		for region in self.regions:
+			size = directory_size(region)
+			if (region / "_Database").exists():
+				size -= directory_size(region / "_Database")	# not exported
+			self.region_sizes.append(size)
+		self.region_frame.combo_box["values"] = [region.name for region in self.regions]
+		if len(self.regions) > 0:
+			self.region_frame.combo_box.current(0)
+		else:
+			self.ok_cancel.ok_button["state"] = tk.DISABLED
+
+		# Last synchronized (as the server details show times)
+		last_synced = self.info.get("last_synced", None)
+		if last_synced is None:
+			self.last_synced = format_time_ago(None)
+		else:
+			self.last_synced = format_time_ago(datetime.strptime(last_synced, "%Y-%m-%d %H:%M:%S"))
+		if self.synced:
+			self.last_synced_label["text"] = "Regions are synchronized with the server."
+		else:
+			self.last_synced_label["text"] = tk_safe(f"Last synchronized: {self.last_synced}")
+
+		self.update_folder_label()
+
+
+	def get_folder(self) -> Optional[Path]:
+		"""Returns the folder the selected region is exported to: "<server name> - <region> - <last synced>", so each export of a newer copy gets its own folder."""
+
+		index = self.region_frame.combo_box.current()
+		if index < 0:
+			return None
+		region = self.regions[index]
+
+		name = f"{self.server_name} - {region.name}"
+		last_synced = self.info.get("last_synced", None)
+		if last_synced is not None:
+			name = f"{name} - {datetime.strptime(last_synced, '%Y-%m-%d %H:%M:%S').strftime('%Y%m%d%H%M%S')}"
+
+		# Characters Windows doesn't allow in folder names
+		name = sanitize_directory_name(name)
+		for character in '<>"|?*':
+			name = name.replace(character, "")
+		name = " ".join(name.split())	# the spaces around a removed character (eg. "SC4MP OFFICIAL | CLASSIC II")
+		name = name.strip(". ")
+
+		return self.destination / name
+
+
+	def update_folder_label(self):
+
+		folder = self.get_folder()
+		if folder is None:
+			self.folder_text = ""
+			self.region_frame.size_label["text"] = ""
+		else:
+			self.folder_text = str(folder)
+			self.region_frame.size_label["text"] = f"Size: {format_filesize(self.region_sizes[self.region_frame.combo_box.current()])}"
+		self.destination_frame.entry.delete(0, "end")
+		self.destination_frame.entry.insert(0, self.folder_text)
+
+
+	def reset_entrybox(self, entrybox: ttk.Entry):
+		"""Puts the folder back if it was edited (as `ServerDetailsUI.reset_entrybox` does for the invite link)."""
+
+		try:
+
+			if entrybox.get() != self.folder_text:
+				entrybox.delete(0, "end")
+				entrybox.insert(0, self.folder_text)
+
+			self.reset_entrybox_id = self.after(100, lambda: self.reset_entrybox(entrybox))
+
+		except Exception:
+
+			pass	# the window was closed
+
+
+	def destroy(self):
+
+		self.cancelled = True	# stops the sync or the export (see `report_progress` and `report_export_progress`)
+
+		# So they don't run once the window is gone
+		for after_id in (self.wait_for_sync_id, self.wait_for_export_id, self.reset_entrybox_id):
+			if after_id is not None:
+				self.after_cancel(after_id)
+
+		return super().destroy()
+
+
+	def choose_destination(self):
+
+		path = filedialog.askdirectory(parent=self, initialdir=self.destination)
+		if len(path) > 0:
+			self.destination = Path(path)
+			self.update_folder_label()
+
+
+	def ok(self):
+
+		if self.syncing or self.exporting:
+			return
+
+		folder = self.get_folder()
+		if folder is None:
+			return
+		region = self.regions[self.region_frame.combo_box.current()]
+
+		# Don't overwrite a region without asking
+		if folder.exists():
+			if not messagebox.askyesno(title=SC4MP_TITLE, message=f'"{folder}" already exists.\n\nDo you want to replace it?', icon="warning", parent=self):
+				return
+
+		# Copy in a thread, since large regions take a while, showing the progress like the sync
+		self.export_region = region
+		self.export_folder = folder
+		self.exporting = True
+		self.size_copied = 0
+		self.copy_size = 0
+		self.region_frame.combo_box["state"] = tk.DISABLED
+		self.destination_frame.entry["state"] = tk.DISABLED
+		self.destination_frame.button["state"] = tk.DISABLED
+		self.ok_cancel.ok_button["state"] = tk.DISABLED
+		self.progress_bar["mode"] = "determinate"
+		self.progress_bar["value"] = 0
+		self.last_synced_label["text"] = "Exporting region... (0%)"
+		th.Thread(target=self.run_export, daemon=True).start()
+		self.wait_for_export_id = self.after(100, self.wait_for_export)
+
+
+	def run_export(self):
+
+		try:
+			self.export(self.export_region, self.export_folder, progress=self.report_export_progress)
+		except Exception as e:
+			self.export_error = e
+			if self.cancelled:
+				print("Stopped exporting the region, since the export window was closed.")
+		self.exporting = False
+
+
+	def report_export_progress(self, size_copied, copy_size):
+		"""Called by the export thread. Shown in `wait_for_export`. Stops the export if the window was closed."""
+
+		if self.cancelled:
+			raise ClientException("Export cancelled.")
+
+		self.size_copied = size_copied
+		self.copy_size = copy_size
+
+
+	def wait_for_export(self):
+
+		if self.cancelled:
+			return
+
+		if self.exporting:
+			if self.copy_size > 0:
+				percent = math.floor(100 * (self.size_copied / self.copy_size))
+				self.progress_bar["value"] = percent
+				self.last_synced_label["text"] = f"Exporting region... ({percent}%)"
+			self.wait_for_export_id = self.after(100, self.wait_for_export)
+			return
+
+		if self.export_error is not None:
+			self.destroy()
+			show_error(f"An error occurred while exporting the region.\n\n{self.export_error}")
+			return
+
+		# Say it's done and stay open, so another region can be exported
+		self.progress_bar["value"] = 100
+		self.last_synced_label["text"] = tk_safe(f'Exported "{self.export_region.name}".')
+		self.region_frame.combo_box["state"] = "readonly"
+		self.destination_frame.entry["state"] = tk.NORMAL
+		self.destination_frame.button["state"] = tk.NORMAL
+		self.ok_cancel.ok_button["state"] = tk.NORMAL
+
+
+	def export(self, region: Path, folder: Path, progress=None) -> None:
+		"""Copies a region from the copy into `folder`, replacing it if it exists. `progress` is called with the bytes copied so far and in all. If it fails, what was copied is deleted, so there's no half-exported region."""
+
+		if folder.exists():
+			shutil.rmtree(folder)
+
+		folder.parent.mkdir(parents=True, exist_ok=True)
+
+		# The launcher's own files aren't needed
+		paths = []
+		for path in sorted(region.rglob("*")):
+			if path.is_file() and "_Database" not in path.relative_to(region).parts and path.suffix != ".tmp":
+				paths.append(path)
+		copy_size = sum(path.stat().st_size for path in paths)
+
+		try:
+
+			# Copy (never link) the files, since SC4 writes to them
+			size_copied = 0
+			for path in paths:
+				destination = folder / path.relative_to(region)
+				destination.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(path, destination)
+				size_copied += path.stat().st_size
+				if progress is not None:
+					progress(size_copied, copy_size)
+
+			# Name the region after its folder, so it can be told apart from other regions with the same name in SC4
+			config_path = folder / "region.ini"
+			config = configparser.RawConfigParser()
+			config.optionxform = str	# keep the keys as they were
+			config.read(config_path)
+			config.set("Regional Settings", "Name", folder.name)
+			with open(config_path, 'wt') as config_file:
+				config.write(config_file)
+
+		except Exception:
+			shutil.rmtree(folder, ignore_errors=True)
+			raise
+
+		print(f'- exported "{region.name}" to "{folder}"')
+
+
 class ServerLoaderUI(tk.Toplevel):
 
 
 
 	def __init__(self, server):
 
-
-		#print("Initializing...")
 
 		# Init
 		super().__init__()
@@ -6696,7 +9707,8 @@ class ServerLoaderUI(tk.Toplevel):
 		self.grab_set()
 
 		# Key bindings
-		self.bind("<Escape>", lambda event:self.destroy())
+		self.bind("<Escape>", lambda event:self.cancel())
+		self.protocol("WM_DELETE_WINDOW", self.cancel)
 
 		# Label
 		self.label = ttk.Label(self)
@@ -6727,6 +9739,16 @@ class ServerLoaderUI(tk.Toplevel):
 		# Worker
 		self.worker = ServerLoader(self, server)
 		self.worker.start()
+
+
+	def cancel(self):
+		"""Closes the window and stops loading at the loader's next step. The main window only comes back once the loader has
+		stopped, so a new one can't start while it's still changing the files."""
+
+		if not self.worker.loaded:
+			self.worker.cancelled = True
+
+		self.destroy()
 
 
 	def destroy(self):
@@ -6768,9 +9790,6 @@ class ServerBackgroundUI(tk.Toplevel):
 
 		# Fetch loading screen image
 		th.Thread(target=self.fetch_background, daemon=True).start()
-
-		# Loop
-		#self.after(100, self.loop)
 
 
 	def reload_image(self, event=None):
@@ -6844,17 +9863,6 @@ class ServerBackgroundUI(tk.Toplevel):
 		self.after(3000, lambda: th.Thread(target=self.fetch_background, daemon=True).start())
 
 
-	# def loop(self):
-
-	# 	if sc4mp_ui.winfo_viewable():
-	# 		self.destroy()
-	# 	#elif process_exists("simcity 4.exe"):
-	# 	#	self.destroy()
-	# 		#self.after(10000, self.destroy)
-	# 	elif not self.destroyed:
-	# 		self.after(100, self.loop)
-
-
 	def destroy(self):
 
 		self.destroyed = True
@@ -6867,9 +9875,6 @@ class ServerDetailsUI(tk.Toplevel):
 
 	def __init__(self, server: Server):
 		"""TODO"""
-
-
-		#print("Initializing...")
 
 
 		# Init
@@ -7030,25 +10035,6 @@ class ServerDetailsUI(tk.Toplevel):
 
 			pass
 
-		#options_frame = tk.Frame(self.info_frame)
-		#options_frame.grid(row=1, column=0, sticky="sw")
-
-		#copy_link_button = ttk.Button(options_frame, text="Copy link", command=lambda: copy_to_clipboard(f"sc4mp://{self.server.host}:{self.server.port}"))
-		#copy_link_button.grid(row=0, column=0, padx=20, pady=10)
-
-		#invite_link_label = ttk.Label(self.info_frame, text="Link: ")
-		#invite_link_label.grid(row=1, column=0)
-
-		#invite_link_entry = ttk.Entry(self.info_frame)
-		#invite_link_entry.insert(0, f"sc4mp://{self.server.host}:{self.server.port}")
-		#invite_link_entry.grid(row=1, column=1)
-
-		#self.info_frame.rules_frame: ttk.LabelFrame = ttk.Labelframe(self.info_frame, text="Rules")
-		#self.info_frame.rules_frame.grid(row=0, column=0)
-
-		#self.info_frame.rules_frame.label = ttk.Label(self.info_frame.rules_frame, text="TEST")
-		#self.info_frame.rules_frame.label.grid(row=0, column=0)
-
 		self.notebook.add(self.info_frame, text="Info")
 
 
@@ -7061,12 +10047,6 @@ class ServerDetailsUI(tk.Toplevel):
 		# Create notebook frames asynchronously
 
 		th.Thread(target=self.create_notebook_frames).start()
-
-		#self.chain_functions([
-		#	self.create_mayors_frame,
-		#	self.create_cities_frame,
-		#	lambda: th.Thread(target=self.create_files_frame).start()
-		#])
 
 
 		# Update window size periodically
@@ -7165,17 +10145,6 @@ class ServerDetailsUI(tk.Toplevel):
 						return
 			elif type(current_focus) is ttk.Entry:
 				return
-				#current_selection = current_focus.selection()
-				#if len(current_selection) > 0:
-				#	current_selection = current_selection[0]
-				#	if current_selection not in current_focus.get_children("") or right:
-				#		return
-					#if len(current_focus.get_children(current_selection)) > 0:
-						#right = not left
-						#expanded = current_focus.item(current_selection, "open")
-						#collapsed = not expanded
-						#if collapsed and right or expanded and left:
-					#	return
 
 			self.notebook.focus_set()
 
@@ -7229,8 +10198,6 @@ class ServerDetailsUI(tk.Toplevel):
 			self.maxsize(new_window_width, new_window_height)
 			self.minsize(new_window_width, new_window_height)
 			self.geometry(f"{new_window_width}x{new_window_height}+{new_window_x}+{new_window_y}")
-
-			#print(f"Resized to {new_window_width}x{new_window_height}.")
 
 			self.after(100, self.update_window_size)
 
@@ -7287,7 +10254,7 @@ class ServerDetailsUI(tk.Toplevel):
 
 		while not self.destroyed:
 			try:
-				return load_json(*args, *kwargs)
+				return load_json(*args, **kwargs)
 			except json.decoder.JSONDecodeError:
 				time.sleep(1)
 
@@ -7937,65 +10904,6 @@ class StatisticsTreeUI(tk.Frame):
 
 			show_error(f"An error occurred while filtering.\n\n{e}", no_ui=True)
 
-			#self.query = query
-
-			# Cache the tree structure if not already cached
-			#if not hasattr(self, "original_tree"):
-			#	self.original_tree = {}
-			#	self.original_indices = {}
-
-			#	def cache_tree_structure(parent):
-			#		"""Recursively cache the tree structure and indices."""
-			#		children = tree.get_children(parent)
-			#		self.original_tree[parent] = children
-			#		self.original_indices[parent] = {child: idx for idx, child in enumerate(children)}
-			#		for child in children:
-			#			cache_tree_structure(child)
-			#
-			#	cache_tree_structure("")
-
-			#def recursive_filter(parent, query):
-			#	"""Recursively filter the items in the tree."""
-			#	match_found = False  # Tracks if any child matches the query
-
-			#	visible_children = []
-
-			#	for child in self.original_tree.get(parent, []):
-			#		# Get the text of the current item
-			#		item_text = tree.item(child, "text").lower()
-			#		child_match = query in item_text if query else True  # Match all if query is empty
-
-			#		# Recursively filter the children of this child
-			#		child_visible = recursive_filter(child, query)
-
-			#		# Show this item if it or any of its descendants match
-			#		if child_match or child_visible:
-			#			visible_children.append(child)
-			#			match_found = True
-			#		else:
-			#			if child in tree.get_children(parent):
-			#				tree.detach(child)  # Detach the item
-
-				# Reattach children in original order
-			#	for child in visible_children:
-			#		tree.reattach(child, parent, "end")
-
-			#	return match_found
-
-			#if not query:
-				# Reset the tree to its original structure
-			#	def reset_tree(parent):
-			#		children = self.original_tree.get(parent, [])
-			#		for child in children:
-			#			if child not in tree.get_children(parent):
-			#				tree.reattach(child, parent, "end")
-			#			reset_tree(child)
-
-			#	reset_tree("")
-			#else:
-			#	# Start recursive filtering from the root
-			#	recursive_filter("", query)
-
 		# Continue filtering periodically
 		self.after(100, self.filter_treeview)
 
@@ -8135,7 +11043,6 @@ class StatisticsTreeUI(tk.Frame):
 
 	def winfo_width(self):
 
-		#print(self.tree_canvas.configure("width"))
 		#self.scrollbar.lift()
 
 		tree_width = self.get_tree_width()
@@ -8150,14 +11057,49 @@ class StatisticsTreeUI(tk.Frame):
 		return 361
 
 
+def tk_safe(text: str) -> str:
+	"""Replaces characters Tk can't show (eg. emoji, which are above U+FFFF) with U+FFFD, since inserting them raises an error."""
+
+	characters = []
+	for character in str(text):
+		if ord(character) <= 0xFFFF:
+			characters.append(character)
+		else:
+			characters.append("\ufffd")
+	return "".join(characters)
+
+
+def chat_name_color(name: str, user_id: Optional[str] = None) -> int:
+	"""Returns the index in `GameMonitorUI.CHAT_NAME_COLORS` of a player's name color, which is the same in the Chat tab and the game's chat panel."""
+
+	return int(hashlib.md5((user_id or name).encode()).hexdigest(), 16) % len(GameMonitorUI.CHAT_NAME_COLORS)
+
+
 class GameMonitorUI(tk.Toplevel):
 
+
+	# Colors for player names in chat, from SimCity 4's zone and data view colors (darkened to read on white)
+	CHAT_NAME_COLORS = [
+		"#2e7d32",	# residential
+		"#1565c0",	# commercial
+		"#a66300",	# industrial
+		"#6a3d9a",	# civic
+		"#00796b",	# utilities
+		"#b23a1e",	# fire
+		"#5d7a1f",	# parks
+		"#0d47a1",	# water
+		"#8d4f2b",	# transportation
+		"#ad1457",	# health
+		"#37474f",	# police
+		"#7b5e00",	# farms
+	]
+
+	# Messages from the same player within this many seconds are grouped under one name
+	CHAT_GROUP_SECONDS = 300
 
 
 	def __init__(self, parent):
 
-
-		# print("Initializing...")
 
 		# Parameters
 		self.parent = parent
@@ -8173,62 +11115,296 @@ class GameMonitorUI(tk.Toplevel):
 		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
 
 		# Geometry
-		self.geometry(f"400x400+{sc4mp_game_monitor_x}+{sc4mp_game_monitor_y}")
+		self.geometry(f"420x280+{sc4mp_game_monitor_x}+{sc4mp_game_monitor_y}")
 		self.minsize(420, 280)
-		self.maxsize(420, 280)
-		self.grid()
-
-		# Iconify
-		# if sc4mp_config["SC4"]["fullscreen"]:
-		# 	self.iconify()
-
-		# Priority
-		# self.grab_set()
+		self.columnconfigure(0, weight=1)
+		self.rowconfigure(1, weight=1)
 
 		# Protocol
 		self.protocol("WM_DELETE_WINDOW", self.delete_window)
 
-		# Status frame
-		self.status_frame = tk.Frame(self)
-		self.status_frame.grid(column=0, row=0, rowspan=1, columnspan=2, padx=0, pady=20, sticky="n")
+		# Status label
+		self.label = tk.Label(self, text="", wraplength=400)	# wrap long messages to fit the narrowest window
+		self.label.grid(column=0, row=0, columnspan=2, padx=10, pady=(12,8), sticky="n")
 
-		# Status label left
-		#self.status_frame.left = tk.Label(self.status_frame, text="Status:")
-		#self.status_frame.left.grid(column=0, row=0, rowspan=1, columnspan=1, padx=10, pady=10, sticky="w")
+		# Tabs
+		self.notebook = ttk.Notebook(self)
+		self.notebook.grid(column=0, row=1, columnspan=2, padx=10, pady=0, sticky="nsew")
+		self.notebook.bind("<<NotebookTabChanged>>", lambda event: self.chat_tab_changed())
 
-		# Status label right
-		self.status_frame.right = tk.Label(self.status_frame, text="")
-		self.status_frame.right.grid(column=1, row=0, rowspan=1, columnspan=1, padx=0, pady=0, sticky="n")
-		self.label = self.status_frame.right
+		# Chat tab
+		self.chat_frame = tk.Frame(self.notebook)
+		self.chat_frame.columnconfigure(0, weight=1)
+		self.chat_frame.rowconfigure(0, weight=1)
+		self.notebook.add(self.chat_frame, text="Chat")
 
-		# Server info frame
-		self.server_info = tk.Frame(self, width=400, height=180, background="white", highlightbackground="gray", highlightthickness=1)
-		self.server_info.grid(row=1, column=0, columnspan=2, padx=10, pady=0, sticky="nw")
-		self.server_info.grid_propagate(0)
+		# Chat messages
+		font = tkfont.nametofont("TkDefaultFont")
+		self.chat_fonts = {
+			"name": font.copy(),
+			"time": font.copy(),
+			"day": font.copy(),
+			"info": font.copy(),
+		}
+		self.chat_fonts["name"].configure(weight="bold")
+		size = font.cget("size")
+		if size > 0:
+			self.chat_fonts["time"].configure(size=size - 1)
+		else:
+			self.chat_fonts["time"].configure(size=size + 1)	# negative sizes are in pixels, so this makes it smaller too
+		self.chat_fonts["day"].configure(size=self.chat_fonts["time"].cget("size"))
+		self.chat_fonts["info"].configure(slant="italic")
+		self.chat_frame.text = tk.Text(self.chat_frame, wrap="word", state="disabled", font=font, background="white", relief="flat", borderwidth=0, highlightthickness=0, padx=12, pady=8, cursor="arrow", spacing1=0, spacing3=2)
+		self.chat_frame.text.grid(column=0, row=0, sticky="nsew")
+		self.chat_frame.text.tag_configure("header", spacing1=8)
+		self.chat_frame.text.tag_configure("time", font=self.chat_fonts["time"], foreground="#8a8a8a")
+		self.chat_frame.text.tag_configure("day", font=self.chat_fonts["day"], foreground="#8a8a8a", justify="center", spacing1=10, spacing3=2)
+		self.chat_frame.text.tag_configure("info", font=self.chat_fonts["info"], foreground="#8a8a8a", spacing1=6)
+		for index, color in enumerate(self.CHAT_NAME_COLORS):
+			self.chat_frame.text.tag_configure(f"name{index}", font=self.chat_fonts["name"], foreground=color)
+
+		# Chat scrollbar
+		self.chat_frame.scrollbar = ttk.Scrollbar(self.chat_frame, orient="vertical", command=self.chat_frame.text.yview)
+		self.chat_frame.scrollbar.grid(column=1, row=0, sticky="ns")
+		self.chat_frame.text["yscrollcommand"] = self.chat_frame.scrollbar.set
+
+		# Chat input
+		self.chat_frame.input = tk.Frame(self.chat_frame, background="white", highlightbackground="#c8c8c8", highlightcolor="#7a9cc6", highlightthickness=1)
+		self.chat_frame.input.grid(column=0, row=1, columnspan=2, padx=8, pady=8, sticky="ew")
+		self.chat_frame.input.columnconfigure(0, weight=1)
+		validate = (self.register(lambda text: len(text) <= 200), "%P")
+		self.chat_frame.entry = tk.Entry(self.chat_frame.input, relief="flat", borderwidth=0, background="white", font=font, validate="key", validatecommand=validate)
+		self.chat_frame.entry.grid(column=0, row=0, padx=(8,4), pady=6, sticky="ew")
+		self.chat_frame.entry.bind("<Return>", lambda event: self.send_chat())
+		self.chat_frame.entry.bind("<FocusIn>", lambda event: self.chat_placeholder(False))
+		self.chat_frame.entry.bind("<FocusOut>", lambda event: self.chat_placeholder(True))
+		self.chat_frame.button = ttk.Button(self.chat_frame.input, text="Send", width=7, command=self.send_chat)
+		self.chat_frame.button.grid(column=1, row=0, padx=(0,4), pady=4, sticky="e")
+		self.chat_placeholder_text = "Message other mayors"
+		self.chat_placeholder_shown = False
+		self.chat_placeholder(True)
+
+		# Chat state
+		self.chat_last_user_id = None
+		self.chat_last_city = None
+		self.chat_last_time = None
+		self.chat_unread = 0
+		self.chat_batch = None	# the lines gathered by `chat_batch_start`
+		self.chat_lock = th.Lock()
+
+		# Guests can't chat on servers that don't let them, and neither can players on servers with chat turned off
+		if (self.parent.guest and not self.parent.guest_chat) or not getattr(self.parent.server, "chat_enabled", False):
+			self.chat_placeholder(False)	# remove "Message other mayors" so the reason below is shown instead
+			if self.parent.guest and not self.parent.guest_chat:
+				self.chat_placeholder_text = "Guests can't chat"
+			else:
+				self.chat_placeholder_text = "Chat is turned off on this server"
+			self.chat_placeholder(True)
+			self.chat_frame.entry["state"] = tk.DISABLED
+			self.chat_frame.button["state"] = tk.DISABLED
+
+		# Server tab
+		self.server_info = tk.Frame(self.notebook, background="white")
+		self.server_info.columnconfigure(0, weight=1)
+		self.notebook.add(self.server_info, text="Server")
 
 		# Description label
-		self.description_label = ttk.Label(self.server_info, background="white", wraplength=(self.server_info["width"] - 20))
-		self.description_label.grid(row=0, column=0, rowspan=1, columnspan=1, padx=10, pady=(10,0), sticky="nw")
+		self.description_label = ttk.Label(self.server_info, background="white", wraplength=400)
+		self.description_label.grid(row=0, column=0, rowspan=1, columnspan=1, padx=12, pady=(12,0), sticky="nw")
 		self.description_label['text'] = ""
 
 		# URL label
 		self.url_label = tk.Label(self.server_info, fg="blue", cursor="hand2", background="white")
-		self.url_label.grid(row=1, column=0, columnspan=1, padx=10, pady=5, sticky="nw")
+		self.url_label.grid(row=1, column=0, columnspan=1, padx=12, pady=8, sticky="nw")
 		self.url_label['text'] = ""
 		self.url_label.bind("<Button-1>", lambda e:webbrowser.open_new_tab(format_url(self.url_label["text"])))
 
-		# Ping frame
-		self.ping_frame = tk.Frame(self, width=420, height=0)
-		self.ping_frame.grid(column=0, row=2, rowspan=1, columnspan=2, padx=0, pady=4, sticky="ew")
-		self.ping_frame.grid_propagate(0)
+		# Ping frame (address on the left, ping on the right)
+		self.ping_frame = tk.Frame(self)
+		self.ping_frame.grid(column=0, row=2, columnspan=2, padx=10, pady=(4,8), sticky="ew")
+		self.ping_frame.columnconfigure(1, weight=1)
+		self.ping_frame.left = tk.Label(self.ping_frame, text="", fg="gray")
+		self.ping_frame.left.grid(column=0, row=0, sticky="w")
+		self.ping_frame.right = tk.Label(self.ping_frame, text="", fg="gray")
+		self.ping_frame.right.grid(column=1, row=0, sticky="e")
 
-		# Ping label left
-		self.ping_frame.left = tk.Label(self, text="", fg="gray")
-		self.ping_frame.left.grid(column=0, row=3, rowspan=1, columnspan=1, padx=10, pady=0, sticky="w")
 
-		# Ping label right
-		self.ping_frame.right = tk.Label(self, text="", fg="gray")
-		self.ping_frame.right.grid(column=1, row=3, rowspan=1, columnspan=1, padx=10, pady=0, sticky="e")
+	def chat_placeholder(self, show):
+
+		entry = self.chat_frame.entry
+		state = entry["state"]
+		entry["state"] = tk.NORMAL
+		if show and not entry.get():
+			entry.insert(0, self.chat_placeholder_text)
+			entry["foreground"] = "#9a9a9a"
+			self.chat_placeholder_shown = True
+		elif not show and self.chat_placeholder_shown:
+			entry.delete(0, "end")
+			entry["foreground"] = "black"
+			self.chat_placeholder_shown = False
+		entry["state"] = state
+
+
+	def chat_batch_start(self):
+		"""Gathers the chat lines added from now on, until `chat_batch_end` adds them all at once."""
+
+		with self.chat_lock:
+			self.chat_batch = []
+
+
+	def chat_batch_end(self):
+
+		with self.chat_lock:
+			lines = self.chat_batch
+			self.chat_batch = None
+		if lines:
+			self.after(0, lambda: self.chat_insert_lines(lines))
+
+
+	def add_chat_message(self, name, message, timestamp=None, user_id=None, city=None, own=False):
+		"""Adds a chat message (see `chat_insert_message`). Can be called from any thread."""
+
+		self.chat_add(self.chat_insert_message, name, message, timestamp, user_id, city, own)
+
+
+	def add_chat_info(self, message):
+		"""Adds a line about the server or chat (eg. a player joining), in italics. Can be called from any thread."""
+
+		self.chat_add(self.chat_insert_info, message)
+
+
+	def chat_add(self, function, *args):
+
+		# Tk redraws between calls made from another thread, so the chat would visibly scroll through lines added one at a time (eg. the chat history when joining); instead, lines are added in a single callback on Tk's thread
+		with self.chat_lock:
+			if self.chat_batch is not None:
+				self.chat_batch.append((function, args))
+				return
+		self.after(0, lambda: self.chat_insert_lines([(function, args)]))
+
+
+	def chat_insert_lines(self, lines):
+		"""Adds chat lines (functions that add a line, with their arguments) at once, and scrolls to the end once after them."""
+
+		text = self.chat_frame.text
+
+		# Only scroll to the new lines if the player hasn't scrolled up to read older ones
+		at_bottom = text.yview()[1] >= 0.999
+
+		for function, args in lines:
+			try:
+				function(*args)
+			except Exception as e:
+				show_error(f"Unable to show a chat message.\n\n{e}", no_ui=True)
+
+		if at_bottom:
+			text.see("end")
+
+		# Show the unread messages on the tab once, not after each one
+		if self.chat_unread:
+			self.notebook.tab(self.chat_frame, text=f"Chat ({self.chat_unread})")
+
+
+	def chat_insert_message(self, name, message, timestamp=None, user_id=None, city=None, own=False):
+		"""Adds a chat message. Messages from the same player close together are grouped under one name (with the city they saved most recently, if any), and a line with the day is added when the day changes."""
+
+		text = self.chat_frame.text
+		if timestamp:
+			sent = datetime.fromtimestamp(timestamp)
+		else:
+			sent = datetime.now()
+		name = tk_safe(name)
+		message = tk_safe(message)
+		if city:
+			city = tk_safe(city)
+		else:
+			city = None
+
+		text["state"] = tk.NORMAL
+
+		# Day
+		if self.chat_last_time is None or sent.date() != self.chat_last_time.date():
+			today = datetime.now().date()
+			if sent.date() == today:
+				day = "Today"
+			elif sent.date() == today - timedelta(days=1):
+				day = "Yesterday"
+			else:
+				day = f"{sent.strftime('%A, %B')} {sent.day}"
+			self.chat_insert_line(day, "day")
+			self.chat_last_user_id = None
+
+		# Name and time, unless the same player sent the last message a moment ago
+		if user_id is None or user_id != self.chat_last_user_id or city != self.chat_last_city or (sent - self.chat_last_time).total_seconds() > self.CHAT_GROUP_SECONDS:
+			color = chat_name_color(name, user_id)
+			self.chat_insert_line(name, (f"name{color}", "header"))
+			if own:
+				text.insert("end", " (You)", ("time", "header"))	# the player's own messages, found by user ID since names can be shared
+			if city:
+				text.insert("end", " of " + city, ("time", "header"))
+			text.insert("end", "  " + sent.strftime("%H:%M"), ("time", "header"))
+
+		self.chat_insert_line(message, "message")
+
+		text["state"] = tk.DISABLED
+
+		self.chat_last_user_id = user_id
+		self.chat_last_city = city
+		self.chat_last_time = sent
+
+		# Count unread messages on the tab while another tab is open, but not the player's own
+		if not own and self.notebook.select() != str(self.chat_frame):
+			self.chat_unread += 1
+
+
+	def chat_insert_info(self, message):
+
+		message = tk_safe(message)
+		text = self.chat_frame.text
+		text["state"] = tk.NORMAL
+		self.chat_insert_line(message, "info")
+		text["state"] = tk.DISABLED
+		self.chat_last_user_id = None
+
+
+	def chat_insert_line(self, line, tags):
+
+		text = self.chat_frame.text
+		if text.index("end-1c") != "1.0":
+			text.insert("end", "\n")
+		text.insert("end", line, tags)
+
+
+	def chat_tab_changed(self):
+
+		if self.notebook.select() == str(self.chat_frame):
+			self.chat_unread = 0
+			self.notebook.tab(self.chat_frame, text="Chat")
+
+
+	def send_chat(self):
+
+		if self.chat_placeholder_shown:
+			return
+
+		message = self.chat_frame.entry.get().strip()
+		if not message:
+			return
+
+		self.chat_frame.entry.delete(0, "end")
+
+		# Send in the background, so the window doesn't freeze while connecting
+		def send():
+			try:
+				self.parent.send_chat(message)
+			except Exception as e:
+				show_error(e, no_ui=True)
+				try:
+					self.add_chat_info(f"Your message wasn't sent. {e}")
+				except Exception:
+					pass
+
+		th.Thread(target=send, daemon=True).start()
 
 
 	def delete_window(self):
@@ -8455,14 +11631,40 @@ class GameOverlayUI(tk.Toplevel):
 			show_error(e, no_ui=True)
 
 
+	def show_message(self, text, duration=8000):
+		"""Shows a message (eg. a chat message) above the overlay for a few seconds. Click it to open the game monitor."""
+
+		try:
+
+			if sc4mp_ui.focus_get() is self.game_monitor_ui:
+				return	# the player can already see it
+
+			popup = tk.Toplevel(self)
+			popup.overrideredirect(True)
+			popup.wm_attributes("-topmost", True)
+
+			label = tk.Label(popup, text=tk_safe(text), bg="black", fg="white", wraplength=400, justify="left", padx=8, pady=4, cursor="hand2")
+			label.pack()
+			label.bind("<Button-1>", self.click)
+
+			popup.update_idletasks()
+			width = popup.winfo_reqwidth()
+			height = popup.winfo_reqheight()
+			popup.geometry(f"{width}x{height}+{self.winfo_screenwidth() - width}+{self.winfo_screenheight() - 20 - height}")
+
+			popup.after(duration, popup.destroy)
+
+		except Exception as e:
+
+			show_error(f"Cannot show the message in the game overlay.\n\n{e}", no_ui=True)
+
+
 class RegionsRefresherUI(tk.Toplevel):
 
 
 
 	def __init__(self, server):
 
-
-		#print("Initializing...")
 
 		# Init
 		super().__init__()
@@ -8505,7 +11707,6 @@ class RegionsRefresherUI(tk.Toplevel):
 
 	def overlay(self):
 
-		#print("Overlaying...")
 		try:
 			self.overrideredirect(True)
 			self.lift()
@@ -8841,6 +12042,10 @@ class ServerUpdaterUI(UpdaterUI):
 
 class ReleaseNotesUI(tk.Toplevel):
 
+
+	MAX_BODY_HEIGHT = 400	# pixels, so the window and its Ok button fit on small screens
+
+
 	def __init__(self, version: str, title: str, body: str):
 
 
@@ -8883,9 +12088,13 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.subtitle = ttk.Label(self, text="Release notes")
 			self.subtitle.grid(row=19, column=0, columnspan=99, sticky="w", padx=10, pady=5)
 
-			# Body
-			self.body = tk.Frame(self, width=400, height=100, background="white", highlightbackground="gray", highlightthickness=1)
-			self.body.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			# Body, in a canvas so that long release notes can scroll instead of making the window taller than the screen. The border goes around the canvas and its scrollbar
+			self.border = tk.Frame(self, background="white", highlightbackground="gray", highlightthickness=1)
+			self.border.grid(row=20, column=0, padx=(10,0), pady=0, sticky="nw")
+			self.canvas = tk.Canvas(self.border, width=400, height=100, background="white", highlightthickness=0)
+			self.canvas.grid(row=0, column=0, sticky="nw")
+			self.body = tk.Frame(self.canvas, width=400, height=100, background="white")
+			self.canvas.create_window(0, 0, window=self.body, anchor="nw")
 			self.body.grid_propagate(0)
 
 			# Body title
@@ -8903,7 +12112,6 @@ class ReleaseNotesUI(tk.Toplevel):
 			else:
 				for line_number in range(len(lines)):
 					line = lines[line_number]
-					bold = "**" in line
 					bulleted = line.startswith("- ")
 					for sequence in ["**", "- "]:
 						line = line.replace(sequence, "")
@@ -8918,18 +12126,26 @@ class ReleaseNotesUI(tk.Toplevel):
 			self.body.link.grid(row=99, column=0, columnspan=99, padx=10, pady=10, sticky="nw")
 			self.body.link.bind("<Button-1>", lambda e:webbrowser.open_new_tab(SC4MP_RELEASES_URL))
 
-			# Resize body and window to fit content
+			# Resize body and window to fit content, up to a height that fits on small screens
 			sc4mp_ui.update()
 			body_height = self.body.link.winfo_y() + 30
-			window_height = body_height + 75
 			self.body.configure(height=body_height)
-			self.maxsize(420, window_height)
-			self.minsize(420, window_height)
+			canvas_height = min(body_height, self.MAX_BODY_HEIGHT)
+			self.canvas.configure(height=canvas_height, scrollregion=(0, 0, 400, body_height))
+			window_width = 420
+			window_height = canvas_height + 75
 
-			# Scrollbar
-			#scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.body.yview)
-			#self.body.configure(yscrollcommand=self.scrollbar.set)
-			#self.scrollbar.grid(row=20, column=1, padx=0, pady=10)
+			# Scrollbar, only when the release notes don't fit
+			if body_height > self.MAX_BODY_HEIGHT:
+				self.scrollbar = ttk.Scrollbar(self.border, orient="vertical", command=self.canvas.yview)
+				self.scrollbar.grid(row=0, column=1, sticky="ns")
+				self.canvas.configure(yscrollcommand=self.scrollbar.set)
+				self.bind("<MouseWheel>", lambda event: self.canvas.yview_scroll(int(-event.delta / 120), "units"))
+				sc4mp_ui.update()
+				window_width += self.scrollbar.winfo_width()
+
+			self.maxsize(window_width, window_height)
+			self.minsize(window_width, window_height)
 
 			# Ok button
 			self.ok_button = ttk.Button(self, text="Ok", command=self.destroy, default="active")
@@ -8984,6 +12200,8 @@ class Logger:
 			self.terminal.reconfigure(errors="replace")	# characters the console can't show (eg. emoji on a cp1252 console) are printed as "?"
 		self.log = Path(SC4MP_LOG_PATH)
 		self.log.unlink(missing_ok=True)
+		self.lock = th.Lock()
+		self.lines = {}
 
 
 	def write(self, message):
@@ -9030,17 +12248,38 @@ class Logger:
 			# Assemble
 			output = color + timestamp + label + type + message
 
-		# Print
-		if self.terminal is not None:
-			self.terminal.write(output)
-		with open(self.log, "a", encoding="utf-8") as log:
-			log.write(output)
-			log.close()
+		# Hold the text until its line ends, so lines from other threads don't run into it
+		thread = th.current_thread()
+		output = self.lines.pop(thread, "") + output
+		if not output.endswith("\n"):
+			self.lines[thread] = output
+			return
+
+		self.print(output)
 
 
 	def flush(self):
 
+		output = self.lines.pop(th.current_thread(), "")
+		if len(output) > 0:
+			self.print(output)
+
 		self.terminal.flush()
+
+
+	def print(self, output):
+
+		with self.lock:
+			if self.terminal is not None:
+				try:
+					self.terminal.write(output)
+				except UnicodeEncodeError:
+					# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
+					encoding = getattr(self.terminal, "encoding", None) or "ascii"
+					self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
+			with open(self.log, "a", encoding="utf-8") as log:
+				log.write(output)
+				log.close()
 
 
 # Main

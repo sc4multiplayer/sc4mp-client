@@ -11025,12 +11025,6 @@ class UpdaterUI(tk.Toplevel):
 		# Icon
 		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
 
-		# Geometry
-		self.minsize(400, 110)
-		self.maxsize(400, 110)
-		self.grid()
-		center_window(self)
-
 		# Priority
 		self.lift()
 		self.grab_set()
@@ -11060,6 +11054,10 @@ class UpdaterUI(tk.Toplevel):
 		# Cancel button
 		self.cancel_button = ttk.Button(self, text="Cancel", command=self.delete_window)
 		self.cancel_button.grid(column=0, row=2, columnspan=2, padx=10, pady=(5,10), sticky="e")
+
+		# Geometry (sized to fit the widgets above, which are larger with display scaling)
+		self.resizable(False, False)
+		center_window(self)
 
 		# Pause underlying thread
 		self.pause = False

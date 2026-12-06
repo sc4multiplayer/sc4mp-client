@@ -8257,10 +8257,13 @@ class HostUI(tk.Toplevel):
 			with open(self.config_path, "w", encoding="utf-8") as config_file:
 				self.config.write(config_file)
 
-			# The list shows the new name
+			# The list shows the new name, and the set of names that `create()` and `delete()` check has it instead of the old one
 			server_name = self.config.get('INFO', 'server_name', fallback="")
 			if server_name:
-				self.master.server_selection_frame.tree.item(self.path.name, text=server_name)
+				server_selection_frame = self.master.server_selection_frame
+				server_selection_frame.server_names.discard(server_selection_frame.tree.item(self.path.name, "text"))
+				server_selection_frame.server_names.add(server_name)
+				server_selection_frame.tree.item(self.path.name, text=server_name)
 
 
 		def get_port(self) -> int:
@@ -8442,7 +8445,8 @@ class HostUI(tk.Toplevel):
 
 			shutil.rmtree(server_path)
 
-			self.server_selection_frame.server_names.remove(server_name)
+			# The name isn't always in the set: a server with no name is listed by its folder's name, and two servers can be given the same name
+			self.server_selection_frame.server_names.discard(server_name)
 
 			next = self.server_selection_frame.tree.next(server)
 

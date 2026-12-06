@@ -121,6 +121,32 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(self.server.tile(12, 12)["owner"], harness.hash_user_id("bob"))
 
 
+	def test_region_view_is_told_about_downloaded_city(self):
+		"""Guards against the region view showing another mayor's city as it was until the region is opened again, and against telling the game about it while a city is open."""
+
+		# In the region view, the game is told once the other mayor's savegame is in place
+		self.dll.send(type="city_exited", name="")
+		self.assertTrue(harness.wait_for(lambda: self.game_monitor.bridge.open_city_path is None), "The launcher didn't see the game go back to the region view.")
+		path = launcher.local_savegame_path(20, 20)
+		start = len(self.dll.messages)
+		savegame = harness.make_savegame(self.server.savegame_path(20, 20), self.temporary_directory() / "city.sc4", city="Erinville", mayor="Erin", date=2)
+		self.assertEqual(self.server.push("erin", [savegame]), "ok")
+		message = self.dll.wait_for("region_city_saved", timeout=40, since=start, x=20, z=20)
+		self.assertIsNotNone(message, self.dll.messages)
+		self.assertEqual(message["region"], harness.DEFAULT_REGION)
+		self.assertEqual(harness.md5(path), harness.md5(savegame))
+
+		# Not while a city is open, where `neighbor_saved` tells the game instead
+		self.dll.send(type="city_loaded", name="Frankville", path=str(launcher.local_savegame_path(0, 20)))
+		self.assertTrue(harness.wait_for(lambda: self.game_monitor.bridge.open_city_path is not None), "The launcher didn't see the game open the city.")
+		start = len(self.dll.messages)
+		savegame = harness.make_savegame(self.server.savegame_path(16, 20), self.temporary_directory() / "city.sc4", city="Gwenville", mayor="Gwen", date=2)
+		self.assertEqual(self.server.push("gwen", [savegame]), "ok")
+		self.assertIsNotNone(self.dll.wait_for("neighbor_saved", timeout=40, since=start, x=16, z=20), self.dll.messages)
+		self.assertIsNone(self.dll.wait_for("region_city_saved", timeout=1, since=start), self.dll.messages)
+		self.dll.send(type="city_exited", name="Frankville")
+
+
 	def test_refused_city_isnt_remembered(self):
 		"""A city the server refuses isn't the player's, so its deals aren't kept as theirs (see `GameMonitor.own_city_views`)."""
 

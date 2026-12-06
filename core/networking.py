@@ -17,6 +17,7 @@ MESSAGE_TYPE_REQUEST = 'Req'
 MESSAGE_TYPE_RESPONSE = 'Res'
 
 COMMAND_ADD_SERVER = 'AddSrv'
+COMMAND_ADMIN = 'Admin'
 COMMAND_CHECK_PASSWORD = 'ChkPwd'
 COMMAND_INFO = 'Info'
 COMMAND_PASSWORD_ENABLED = 'PwdEnb'
@@ -482,6 +483,14 @@ class ClientSocket(Socket):
 		)
 
 
+	def admin(self, action, **headers) -> bool:
+		"""Asks the server to do an admin action (eg. "unclaim" a city), which it only does for the users it makes admins. A refusal raises `RefusedException` with the reason."""
+
+		return is_success(
+			self.request(COMMAND_ADMIN, action=action, **headers)
+		)
+
+
 	def check_password(self, password, **headers) -> bool:
 
 		return is_success(
@@ -702,6 +711,7 @@ class BaseRequestHandler(Thread):
 
 		self.commands = {
 			COMMAND_ADD_SERVER: self.res_add_server,
+			COMMAND_ADMIN: self.res_admin,
 			COMMAND_CHECK_PASSWORD: self.res_check_password,
 			COMMAND_INFO: self.res_info,
 			COMMAND_PASSWORD_ENABLED: self.res_password_enabled,
@@ -722,6 +732,7 @@ class BaseRequestHandler(Thread):
 		}
 
 		self.require_auth = [
+			COMMAND_ADMIN,
 			COMMAND_SAVE,
 			COMMAND_TOKEN,
 			COMMAND_SUBSCRIBE,
@@ -740,6 +751,7 @@ class BaseRequestHandler(Thread):
 	def authenticate(self): ...
 
 	def res_add_server(self): self.respond()
+	def res_admin(self): self.respond()
 	def res_check_password(self): self.respond()
 	def res_events(self): self.respond()
 	def res_info(self): self.respond()

@@ -8254,7 +8254,10 @@ class HostUI(tk.Toplevel):
 					self.config.add_section(section)
 				self.config.set(section, key, value)
 
-			with open(self.config_path, "w", encoding="utf-8") as config_file:
+			# Saved in the encoding the server reads it with (the system's, eg. cp1252 on Windows)
+			#  -> in another encoding, letters like "é" reach the server garbled, and some (eg. "Á") stop it reading the file, so it uses the default settings
+			#  -> characters that encoding doesn't have (eg. emoji) become "?", instead of cutting the file short
+			with open(self.config_path, "w", errors="replace") as config_file:
 				self.config.write(config_file)
 
 			# The list shows the new name, and the set of names that `create()` and `delete()` check has it instead of the old one

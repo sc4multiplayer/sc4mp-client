@@ -4450,6 +4450,7 @@ class GameMonitor(th.Thread):
 					continue	# kept the local savegame (eg. it has changes that couldn't be pushed), so the game and the player don't get what the download changed
 				if not self.is_open_city(region, coords):
 					self.bridge.neighbor_saved(region, coords)	# never the open city itself, which the game can't reload while it's open
+					self.bridge.region_city_saved(region, coords)
 				if connections:
 					self.show_new_connections(coords, cache_path, connections)
 				if removed_connections:
@@ -5979,7 +5980,7 @@ class EventListener(th.Thread):
 class GameBridge(th.Thread):
 	"""Talks to the SC4MP DLL (`sc4mp.dll`) running inside SimCity 4.
 
-	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
+	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens), `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name) and `region_city_saved` (the savegame of the city at `x`, `z` in `region`, the region's folder name, was replaced while no city is open, so the DLL reloads that city in the region view).
 
 	The game starts after the player joins, so when the DLL connects it's sent the server's name, the last status and the last few lines again, with `history` set, to fill its chat panel.
 
@@ -6453,6 +6454,18 @@ class GameBridge(th.Thread):
 		if not self.open_city_path or PureWindowsPath(self.open_city_path).parent.name.lower() != region.lower():
 			return
 		self.send({'type': 'neighbor_saved', 'path': self.open_city_path, 'x': coords[0], 'z': coords[1]})
+
+
+	def region_city_saved(self, region: str, coords: tuple) -> None:
+		"""
+		Tells the game that the savegame of the city at `coords` in `region` (the region's folder name) was replaced, if no city is open,
+		so the SC4MP DLL reloads it and its tile in the region view shows its new name, population and picture straight away, instead of
+		the next time the region view opens. The DLL checks that the game shows that region. Older DLLs ignore it.
+		"""
+
+		if self.open_city_path:
+			return	# `neighbor_saved` tells the game, if the open city is in that region
+		self.send({'type': 'region_city_saved', 'region': region, 'x': coords[0], 'z': coords[1]})
 
 
 	def neighbor_deals(self, coords: tuple, title: str, text: str, mayor: str, city: str, added: list[int], removed: list[int], added_text: str, removed_text: str, city_coords: tuple, city_size: int, neighbor_size: int, loaded: bool = False) -> None:

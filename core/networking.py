@@ -34,6 +34,7 @@ COMMAND_TIME = 'Time'
 COMMAND_LOADING_BACKGROUND = 'LdgBkg'
 COMMAND_SUBSCRIBE = 'Subscr'
 COMMAND_CHAT = 'Chat'
+COMMAND_STATUS = 'Status'
 
 
 def send_json(s: socket.socket, data, length_encoding="I"):
@@ -662,6 +663,14 @@ class ClientSocket(Socket):
 		)
 
 
+	def status(self, **status):
+		"""Tells the server what the player is doing now, as headers (eg. their `mayor` name, and the `region` and `coords` of the city they have open). What's left out isn't known, or there's none (eg. no city open)."""
+
+		self.request(
+			command=COMMAND_STATUS, **status
+		)
+
+
 class ServerSocket(Socket):
 
 
@@ -718,14 +727,16 @@ class BaseRequestHandler(Thread):
 			COMMAND_TIME: self.res_time,
 			COMMAND_LOADING_BACKGROUND: self.res_loading_background,
 			COMMAND_SUBSCRIBE: self.res_subscribe,
-			COMMAND_CHAT: self.res_chat
+			COMMAND_CHAT: self.res_chat,
+			COMMAND_STATUS: self.res_status
 		}
 
 		self.require_auth = [
 			COMMAND_SAVE,
 			COMMAND_TOKEN,
 			COMMAND_SUBSCRIBE,
-			COMMAND_CHAT
+			COMMAND_CHAT,
+			COMMAND_STATUS
 		]
 
 		if private:
@@ -758,6 +769,7 @@ class BaseRequestHandler(Thread):
 	def res_loading_background(self): self.respond()
 	def res_subscribe(self): self.respond()
 	def res_chat(self): self.respond()
+	def res_status(self): self.respond()
 
 
 	def get_header(self, key: str, type: Type):

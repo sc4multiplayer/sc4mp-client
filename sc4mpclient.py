@@ -117,6 +117,8 @@ SC4MP_CONFIG_DEFAULTS = [
 		("autosave", True),
 		("autosave_interval", 15),	# minutes
 
+		("share_status", True),	# tell the other players on the server which region and city I have open
+
 	]),
 	("STORAGE", [
 
@@ -1796,6 +1798,7 @@ class Server:
 		self.guest = None
 		self.chat_enabled = False
 		self.guest_chat = False
+		self.player_status = False
 
 		self.categories = ["All"]
 		if self.host == SC4MP_SERVERS_DOMAIN:
@@ -1837,6 +1840,7 @@ class Server:
 		self.user_plugins_enabled = server_info["user_plugins_enabled"] #self.request("user_plugins_enabled") == "y"
 		self.chat_enabled = server_info.get("chat_enabled", False)	# servers without chat don't send it
 		self.guest_chat = server_info.get("guest_chat", False)	# whether guests can chat, which older servers don't send
+		self.player_status = server_info.get("player_status", False)	# whether the server can be sent the player's status (see `GameMonitor.update_ping`), which older servers can't
 		try:
 			self.claim_duration = server_info["claim_duration"]
 			self.max_region_claims = server_info["max_region_claims"]
@@ -3854,6 +3858,13 @@ class GameMonitor(th.Thread):
 		self.chat_welcomed = False	# whether "You joined" and the message of the day were shown
 		self.chat_motd_last = False	# whether the last line in chat is the message of the day
 
+		# The cities other players have open, by user ID (see `update_status`)
+		self.playing: dict[str, dict] = {}
+
+		# The player's status as last sent to the server, or `None` if it wasn't sent since the event listener subscribed (see `update_ping`)
+		self.sent_player_status = None
+		self.cfg_mayor_name = (None, None)	# the mayor name in SimCity 4.cfg, with the file's modification time and size it was read for
+
 		# Start the event listener (listens for events on the server, eg. saves and chat messages)
 		self.event_listener = EventListener(self.server)
 		if not self.guest or self.guest_chat:
@@ -3894,6 +3905,8 @@ class GameMonitor(th.Thread):
 
 					self.update_chat()
 
+					self.update_status()
+
 					# Break the loop the iteration after the game closes
 					if game_closed:
 						break
@@ -3911,6 +3924,10 @@ class GameMonitor(th.Thread):
 					else:
 						show_error("An unexpected error occurred in the game monitor loop.", no_ui=True)
 						time.sleep(5)
+
+			# The game closed, so the other players stop seeing the player in the city they had open right away
+			if not self.guest and self.server.player_status and self.event_listener.connected():
+				self.send_player_status(self.get_player_status(closing=True))
 
 			self.save_simcity_4_cfg()
 			self.close()
@@ -3941,16 +3958,33 @@ class GameMonitor(th.Thread):
 
 
 	def update_ping(self):
-		"""Pings the server every `PING_INTERVAL` seconds (every loop while disconnected, and every `CONNECTED_PING_INTERVAL` seconds while the event listener is connected, since each ping counts toward the server's request limit) and shows the ping in the UI."""
+		"""
+		Pings the server every `PING_INTERVAL` seconds (every loop while disconnected, and every `CONNECTED_PING_INTERVAL`
+		seconds while the event listener is connected, since each ping counts toward the server's request limit) and shows
+		the ping in the UI.
+
+		While the event listener is connected, servers that know it are sent the player's status instead of a ping (see
+		`get_player_status`), which is timed the same way, and also right away when it changes. So the other players see
+		what the player is doing without more requests than before.
+		"""
 
 		interval = self.PING_INTERVAL
 		if self.event_listener.connected():
 			interval = self.CONNECTED_PING_INTERVAL
 
-		if self.last_ping_time is not None and time.time() - self.last_ping_time < interval:
+		# Not for guests, whose saves aren't kept, nor older servers, which close the connection on requests they don't know
+		#  -> the server only keeps it while the event listener is subscribed, and asks for it again when it subscribes again (see `update_status`)
+		player_status = None
+		if not self.guest and self.server.player_status and self.event_listener.connected():
+			player_status = self.get_player_status()
+
+		if self.last_ping_time is not None and time.time() - self.last_ping_time < interval and (player_status is None or player_status == self.sent_player_status):
 			return
 
-		self.ping = self.server.ping()
+		if player_status is None:
+			self.ping = self.server.ping()
+		else:
+			self.ping = self.send_player_status(player_status)
 
 		# If the server is unresponsive, print a warning in the console and update the ui accordingly
 		if self.ping is None:
@@ -4670,6 +4704,148 @@ class GameMonitor(th.Thread):
 
 		with self.server.socket() as s:
 			s.chat(message)
+
+
+	def update_status(self):
+		"""
+		Passes the cities other players have open (from the server's `status` events) on to the SC4MP DLL, so it can show
+		who's playing where in the region view.
+		"""
+
+		changed = False
+		while event := self.event_listener.pop(('status_reset', 'status')):
+			event_type, event = event
+			changed = True
+
+			# The server sends everyone's status after a reset each time the event listener subscribes
+			#  -> so the players who closed their city or left while it wasn't subscribed are forgotten
+			#  -> the server forgets the player's own status when their subscription ends, so it's sent again
+			if event_type == 'status_reset':
+				self.playing.clear()
+				self.sent_player_status = None
+				continue
+
+			user_id = event.get('user_id')
+			if not isinstance(user_id, str) or self.is_own(user_id):
+				continue
+
+			# Only players playing a city: a status without a tile means the player has no city open (or doesn't share it),
+			# and players visiting another mayor's city aren't shown for now
+			region = event.get('region')
+			coords = event.get('coords')
+			if not isinstance(region, str) or not isinstance(coords, list) or len(coords) != 2 or not all(isinstance(value, int) for value in coords) or event.get('visiting') is True:
+				self.playing.pop(user_id, None)
+				continue
+
+			name = event.get('name')
+			if not isinstance(name, str) or not name:
+				name = "Defacto"
+			self.playing[user_id] = {'region': region, 'x': coords[0], 'y': coords[1], 'mayor': name, 'idle': event.get('idle') is True}
+
+		if changed:
+			self.bridge.push_playing(list(self.playing.values()))
+
+
+	def get_open_tile(self) -> tuple[str, tuple[int, int]] | None:
+		"""
+		Returns the region and the tile of the city open in game, or `None` in the region view, or while its tile isn't
+		known (eg. a city founded on a tile without a savegame, until it's first saved).
+		"""
+
+		open_city_path = self.bridge.open_city_path
+		key = self.open_city_key
+		if not open_city_path or key is None:
+			return None
+
+		# The region as the folder is named, which is the server's name for it, since the key has it in lower case
+		region = PureWindowsPath(open_city_path).parent.name
+		if key[0] != region.lower():
+			return None	# the tile of another city (eg. the game loaded a region without closing the city first)
+
+		return region, key[1]
+
+
+	def get_player_status(self, closing: bool = False) -> dict:
+		"""
+		Returns what the server is told the player is doing (see `update_ping`): their `mayor` name in game, and the
+		`region` they're in and the `coords` of the city they have open, unless the player turned that off (the
+		`share_status` setting) or the game is `closing`. What isn't known is left out.
+		"""
+
+		status = {}
+
+		mayor = self.get_cfg_mayor_name()
+		if mayor:
+			status['mayor'] = mayor
+
+		if closing or not sc4mp_config["GENERAL"]["share_status"]:
+			return status
+
+		region = self.bridge.region
+		tile = self.get_open_tile()
+		if tile is not None:
+			region = tile[0]
+			status['coords'] = list(tile[1])
+		if region:
+			status['region'] = region
+
+		return status
+
+
+	def send_player_status(self, status: dict) -> int | None:
+		"""Sends the server the player's status (see `get_player_status`). Returns how long it took in milliseconds, like a ping, or `None` if the server is unreachable."""
+
+		start = time.time()
+		try:
+			with self.server.socket() as s:
+				latency, _ = calculate_latency(lambda: s.status(**status))
+		except RefusedException as e:
+			# The server answered, so it's reachable, and the same status isn't sent again every second
+			print(f"[WARNING] {self.server.host}:{self.server.port} refused the player's status. {e}")
+			latency = round(1000 * (time.time() - start))
+		except (NetworkException, socket.error):
+			return None
+
+		self.sent_player_status = status
+
+		return latency
+
+
+	def get_cfg_mayor_name(self) -> str | None:
+		"""Returns the mayor name the player uses in game, from SimCity 4.cfg, which is only read again once it changed, since the game may be writing it."""
+
+		path = get_sc4_cfg_path()
+		try:
+			stat = path.stat()
+		except OSError:
+			return None
+
+		if self.cfg_mayor_name[0] != (stat.st_mtime, stat.st_size):
+			mayor_name = None
+			try:
+				with SC4Config(path, error_callback=None) as config:
+					mayor_name = config.get_simcity_4_cfg()["LastMayorName"] or None
+			except Exception:
+				pass	# eg. an empty file, before the game first saves its settings
+			self.cfg_mayor_name = ((stat.st_mtime, stat.st_size), mayor_name)
+
+		return self.cfg_mayor_name[1]
+
+
+	def get_region_folder(self, name: str) -> str | None:
+		"""Returns the folder of the server's region the game calls `name` (from its `region.ini`, with the "[SC4MP] " the launcher adds), which is the server's name for it, or `None` (eg. the "Refresh..." region)."""
+
+		for region in self.server.regions:
+			folder = PureWindowsPath(str(region)).name
+			config = configparser.RawConfigParser()
+			try:
+				config.read(Path(SC4MP_LAUNCHPATH) / "Regions" / folder / "region.ini")
+				if config.get("Regional Settings", "Name") == name:
+					return folder
+			except Exception:
+				continue
+
+		return None
 
 
 	def get_city_owner(self, path: str) -> str | None:
@@ -5979,7 +6155,7 @@ class EventListener(th.Thread):
 class GameBridge(th.Thread):
 	"""Talks to the SC4MP DLL (`sc4mp.dll`) running inside SimCity 4.
 
-	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
+	The DLL connects to the port passed in the `SC4MP_BRIDGE_PORT` environment variable, and both sides send JSON objects, one per line, each with a `type`. The DLL reports what happens in game (eg. `saved`) and sends chat messages typed in its chat panel or with the `say` cheat code, and the launcher sends back `notify` (chat, with the player's `name`, its `color` as [red, green, blue] and `self` on the player's own, and save results, shown in the chat panel in their `color` if they have one), `alert` (shown in a dialog, with a `title` and `body`, and put in chat, in its `color` if it has one), `status` (the save status, shown in the chat panel's title bar), `progress` (how far a save push is, shown as the chat panel's last line until it's cleared), `server` (the server's name, the chat panel's title), `guard` (the open city belongs to another mayor, shown as a warning with a button to go back to the region), `claims_reset` and `claim` (every city that belongs to another mayor, with its savegame's `path`, its `owner` and `city`, so the warning shows the moment one opens), `playing_reset` and `playing` (every city another player has open, with its `region`, its tile's `x` and `y`, the `mayor` name and whether they're `idle`, so the region view can show who's playing where) and `takeover` (the player is taking over the open city, saved at `path`, which the DLL gives the player's `mayor` name).
 
 	The game starts after the player joins, so when the DLL connects it's sent the server's name, the last status and the last few lines again, with `history` set, to fill its chat panel.
 
@@ -6031,7 +6207,11 @@ class GameBridge(th.Thread):
 		self._claims_lock = th.Lock()	# so two pushes of the claims don't interleave
 		self._claims_pending_lock = th.Lock()
 		self._claims_pending = False	# a push of the claims is about to start, which covers more asked for meanwhile
+		self._playing_lock = th.Lock()	# so two pushes of who's playing where don't interleave
 		self._stopping = th.Event()
+
+		# The cities other players have open, as last pushed to the DLL (see `push_playing`), to send again when it connects or loads a region
+		self.playing: list[dict] = []
 
 		# Set when the game finishes saving a city, so the game monitor checks the savegames right away
 		self.saved = th.Event()
@@ -6045,6 +6225,7 @@ class GameBridge(th.Thread):
 		# The city open in game, or `None` in the region view
 		self.city = None
 		self.open_city_path = None	# the savegame of the city open in game, as the SC4MP DLL reported it
+		self.region = None	# the folder of the server's region the game has open, if it's one of them
 
 		# The last lines for the game, including the ones from before it connected, to send again when it connects
 		self.recent = deque(maxlen=self.RECENT_LINES)
@@ -6134,18 +6315,23 @@ class GameBridge(th.Thread):
 			print(f"- the SC4MP DLL {text('version')} connected")
 			self.send_recent()
 			self.push_claims()
+			self.push_playing()
 
 		elif message_type == 'region_loaded':
 			print(f'- the game loaded the region "{name}"')
 			self.city = None
 			self.open_city_path = None
+			self.region = self.game_monitor.get_region_folder(name)
 			self.game_monitor.show_city(None)
 			self.push_claims()
+			self.push_playing()
 
 		elif message_type == 'city_loaded':
 			print(f'- the game loaded the city "{name}"')
 			self.city = name
 			self.open_city_path = text('path') or None
+			if self.open_city_path:
+				self.region = PureWindowsPath(self.open_city_path).parent.name
 			self.game_monitor.show_city(name)
 			# On its own, so the warnings below still come if the savegame can't be read
 			try:
@@ -6262,6 +6448,24 @@ class GameBridge(th.Thread):
 			print(f"- sent the DLL {len(claims)} cities that belong to other mayors")
 
 		th.Thread(target=push, daemon=True).start()
+
+
+	def push_playing(self, cities: Optional[list[dict]] = None) -> None:
+		"""
+		Sends the DLL the cities other players have open (`cities`, see `GameMonitor.update_status`), so it can show who's
+		playing where in the region view. Each has its `region` (the region's folder name, as in the savegames' paths), its
+		tile's `x` and `y`, the `mayor` name, and whether they're `idle`. Like the claims, a `playing_reset` is
+		followed by one `playing` per city, since the DLL reads only flat JSON objects. Without `cities`, the last ones
+		are sent again (eg. when the DLL connects). Older DLLs ignore them.
+		"""
+
+		# Under one lock with the list, so the game monitor's pushes and the ones sent again from this thread end with the latest list
+		with self._playing_lock:
+			if cities is not None:
+				self.playing = cities
+			self.send({'type': 'playing_reset'})
+			for city in self.playing:
+				self.send(dict(city, type='playing'))
 
 
 	def guard(self, path: str, name: str) -> None:
@@ -7225,8 +7429,14 @@ class GeneralSettingsUI(tk.Toplevel):
 		# Ignore file warnings checkbutton
 		self.security_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["ignore_risky_file_warnings"])
 		self.security_frame.checkbutton = ttk.Checkbutton(self.security_frame, text="Hide dangerous file warnings", onvalue=True, offvalue=False, variable=self.security_frame.checkbutton_variable)
-		self.security_frame.checkbutton.grid(row=3, column=0, columnspan=1, padx=10, pady=(5,32), sticky="w")
+		self.security_frame.checkbutton.grid(row=3, column=0, columnspan=1, padx=10, pady=(5,5), sticky="w")
 		self.config_update.append((self.security_frame.checkbutton_variable, "ignore_risky_file_warnings"))
+
+		# Share what I'm playing checkbutton
+		self.security_frame.checkbutton_variable = tk.BooleanVar(value=sc4mp_config["GENERAL"]["share_status"])
+		self.security_frame.checkbutton = ttk.Checkbutton(self.security_frame, text="Share what I'm playing", onvalue=True, offvalue=False, variable=self.security_frame.checkbutton_variable)
+		self.security_frame.checkbutton.grid(row=4, column=0, columnspan=1, padx=10, pady=(5,5), sticky="w")
+		self.config_update.append((self.security_frame.checkbutton_variable, "share_status"))
 
 		# Path frame
 		self.path_frame = tk.LabelFrame(self, text="Custom plugins")

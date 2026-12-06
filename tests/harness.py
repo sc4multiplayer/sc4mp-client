@@ -267,6 +267,12 @@ class ServerProcess:
 		return format_log(LOG_HEADING, self.log())
 
 
+	def requests(self, command):
+		"""Returns the lines of the server's log about requests with a command (eg. "Status")."""
+
+		return [line for line in self.log().splitlines() if line.endswith(f" - {command}")]
+
+
 	def json(self, *relpath):
 		"""Returns the contents of a JSON file in the server's folder, eg. `json("_Database", "users.json")`. Tries again for a moment if it can't be read, since the server may be writing it."""
 
@@ -314,6 +320,13 @@ class ServerProcess:
 
 		with self.connect(user_id, password) as s:
 			s.chat(message)
+
+
+	def status(self, user_id, password=None, **status):
+		"""Tells the server what a player is doing now, like the launcher does when it changes (eg. `mayor`, and `region` and `coords` for the open city)."""
+
+		with self.connect(user_id, password) as s:
+			s.status(**status)
 
 
 	def subscribe(self, user_id, password=None):

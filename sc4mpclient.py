@@ -6382,7 +6382,7 @@ class GameBridge(th.Thread):
 		if max_region_claims != 1:
 			cities = f"{max_region_claims} cities"
 		print(f'- the player is at the claim limit, warning them about "{name}"')
-		self.alert(f"You've reached this region's claim limit ({cities}), so a city you found here won't be saved to the server.", title="Claim Limit Reached", body=f"You already have {cities} in this region, which is as many as this server allows.\nA city you found or take over here won't be saved to the server.")
+		self.alert(f"Claim limit reached ({cities}): a city you found or take over here won't be saved.", title="Claim Limit Reached", body=f"You already have {cities} in this region, which is as many as this server allows.\n\nA city you found or take over here won't be saved to the server.")
 
 
 	def take_over(self, path: str, name: str, old_mayor_name: str) -> None:

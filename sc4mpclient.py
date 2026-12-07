@@ -9134,6 +9134,13 @@ class ServerBackgroundUI(tk.Toplevel):
 
 			return
 
+		except RefusedException as e:
+
+			# A refusal is the server's answer (eg. "Server has no loading background."), so the default background stays
+			#  -> many servers have no loading background, so it isn't an error
+			#  -> asking again every few seconds would get the same answer, and count towards the server's request limit
+			print(f"{e} ({self.server.host}:{self.server.port})")
+
 		except Exception as e:
 
 			show_error(f"An error occurred while fetching server background.\n\n{e}", no_ui=True)

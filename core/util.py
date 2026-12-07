@@ -703,6 +703,9 @@ def sanitize_relpath(basepath: Path, relpath: str) -> Path:
 
 	fullpath = basepath / relpath
 
+	# The base folder must be one of the path's parent folders
+	#  -> compared as text, a folder next to it whose name starts the same way would pass too,
+	#     eg. "Plugins/serverZ" next to "Plugins/server"
 	if basepath.resolve() in fullpath.resolve().parents:
 		return fullpath
 	else:

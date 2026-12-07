@@ -212,6 +212,16 @@ def main():
 						if process_exists("simcity 4.exe"):
 							return
 						else:
+
+							# Ask before closing the running launcher, since it may be busy (eg. joining or exporting)
+							root = tk.Tk()
+							root.withdraw()
+							close_splash()
+							close_running = messagebox.askyesno(title=SC4MP_TITLE, message=f"SC4MP Launcher is already running.\n\nClose it and join \"{args.url}\"?", parent=root)
+							root.destroy()	# so it isn't left as a second Tk window next to the launcher's
+							if not close_running:
+								return
+
 							try:
 								our_pid: int = os.getpid()
 								pids: list[int] = get_image_pids("sc4mpclient.exe")
@@ -375,6 +385,7 @@ def prep():
 	load_config()
 	check_updates()
 	create_subdirectories()
+	clear_server_list_temp()
 	load_database()
 
 
@@ -720,6 +731,15 @@ def create_subdirectories() -> None:
 	(launchdir / "_Temp" / "___DELETE THESE FILES IF YOU WANT___").unlink(missing_ok=True)
 	(launchdir / "_Database" / "___DO NOT DELETE OR SHARE THESE FILES___").unlink(missing_ok=True)
 	(launchdir / "_Salvage" / "___DO NOT DELETE THESE FILES___").unlink(missing_ok=True)
+
+
+def clear_server_list_temp() -> None:
+	"""Deletes the files the server list downloaded the last time the launcher ran (each listed server's region configs and databases, for its stats), so servers that aren't listed anymore don't pile up there."""
+
+	try:
+		purge_directory(Path(SC4MP_LAUNCHPATH) / "_Temp" / "ServerList")
+	except Exception as e:
+		show_error(f"Unable to delete the temporary server list files.\n\n{e}", no_ui=True)
 
 
 def load_database():
@@ -2208,11 +2228,6 @@ class ServerList(th.Thread):
 				while not self.kill.ended:
 					time.sleep(SC4MP_DELAY)
 				self.clear_tree()
-
-			#try: #TODO is this needed?
-			#	purge_directory(self.temp_path)
-			#except Exception as e:
-			#	show_error("Error deleting temporary server list files.", no_ui=True)
 
 			print("Fetching servers...")
 

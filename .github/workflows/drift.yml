@@ -44,10 +44,22 @@ jobs:
       GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
 
     steps:
+      # Pull requests opened with the workflow's own token only run their checks once someone approves them (and in a repository
+      # where GitHub Actions may not open pull requests, they can't be opened at all), so they're opened, and their branches
+      # pushed, with a token from the SC4MP GitHub App instead: the SC4MP_APP_ID org variable and SC4MP_APP_PRIVATE_KEY org secret.
+      # Without them, the workflow's own token is used.
+      - uses: actions/create-github-app-token@v2
+        id: app
+        if: vars.SC4MP_APP_ID != ''
+        with:
+          app-id: ${{ vars.SC4MP_APP_ID }}
+          private-key: ${{ secrets.SC4MP_APP_PRIVATE_KEY }}
+
       # The whole history, to find when each file in core/ last changed
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
 
       # Each file in core/ is taken from whichever repository changed it last, rather than all of core/ from one of them,
       # so a change to one file in the server and a later change to another file in the launcher both survive.
@@ -131,12 +143,11 @@ jobs:
           cat "$RUNNER_TEMP/copied.txt"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
-      # One branch per target branch, pushed again by later runs, so there's only ever one sync pull request for each.
-      # Pull requests opened with the workflow's token don't start the Tests workflow, like the release workflow's
+      # One branch per target branch, pushed again by later runs, so there's only ever one sync pull request for each
       - name: Open the pull request
         if: steps.sync.outputs.changed
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           BRANCH: ${{ matrix.branch }}
           TITLE: Sync core/
         run: |

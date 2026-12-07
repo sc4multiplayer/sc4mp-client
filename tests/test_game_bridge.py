@@ -2,6 +2,7 @@
 
 import json
 import socket
+import threading
 import types
 import unittest
 
@@ -110,6 +111,17 @@ class GameBridgeTest(launcher.LauncherTestCase):
 		self.assertConnects()
 
 
+	def test_hello_that_makes_an_error_doesnt_stop_the_bridge(self):
+		"""A first line that raises an error while it's checked is dropped like any other, so another program can't keep the DLL out for the rest of the game."""
+
+		unencodable_token = json.dumps({"type": "hello", "version": "test", "token": "\ud800"})	# half of a surrogate pair, which JSON allows
+		too_deep = "[" * 1000	# raises a RecursionError, not a ValueError
+
+		self.assertDropped(self.connect_raw(unencodable_token))
+		self.assertDropped(self.connect_raw(too_deep))
+		self.assertConnects()
+
+
 	def test_silent_connection_doesnt_keep_the_dll_out(self):
 
 		silent = self.connect_raw()
@@ -117,6 +129,25 @@ class GameBridgeTest(launcher.LauncherTestCase):
 		# The DLL waits behind it until it's dropped, after `HELLO_TIMEOUT`
 		self.assertConnects()
 		self.assertDropped(silent)
+
+
+	def test_slow_hello_doesnt_keep_the_dll_out(self):
+		"""The whole hello has to come within `HELLO_TIMEOUT`, so a connection that sends a byte every so often can't keep the DLL out for hours."""
+
+		slow = self.connect_raw()
+		stopped = threading.Event()
+		self.addCleanup(stopped.set)
+
+		def send_slowly():
+			while not stopped.wait(0.5):
+				try:
+					slow.sendall(b" ")
+				except OSError:
+					return	# dropped
+
+		threading.Thread(target=send_slowly, daemon=True).start()
+
+		self.assertConnects()
 
 
 if __name__ == "__main__":

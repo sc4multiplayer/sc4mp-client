@@ -5109,6 +5109,9 @@ class GameBridge(th.Thread):
 	# How long a new connection has to send its `hello`, so one that says nothing can't keep the DLL out
 	HELLO_TIMEOUT = 10
 
+	# The most a `hello` can be, since it's read a byte at a time (the DLL's is about 100 bytes)
+	MAX_HELLO_LENGTH = 1024
+
 	# How long a push of the claims waits for more to be asked for, which it then covers
 	CLAIMS_DELAY = 2
 
@@ -5198,8 +5201,6 @@ class GameBridge(th.Thread):
 				except OSError:
 					break	# stopped
 
-				connection.settimeout(self.HELLO_TIMEOUT)	# the DLL says hello right away
-
 				try:
 					self.receive(connection)
 				except OSError as e:
@@ -5223,7 +5224,7 @@ class GameBridge(th.Thread):
 		with connection.makefile("rb") as file:
 
 			# Only the DLL the launcher started knows the token, so anything else is dropped before it's sent anything
-			hello = self.read_hello(file)
+			hello = self.read_hello(connection, file)
 			if hello is None:
 				if not self.refused:
 					print("[WARNING] Dropped a connection to the SC4MP DLL bridge that didn't start with a hello with the launcher's token. If it's the SC4MP DLL, it's older than the launcher and has to be updated.")
@@ -5261,25 +5262,45 @@ class GameBridge(th.Thread):
 					show_error(f"Unable to handle a message from the SC4MP DLL.\n\n{e}", no_ui=True)
 
 
-	def read_hello(self, file) -> Optional[dict]:
-		"""Returns the first message of a new connection if it's a `hello` with the launcher's token, or `None` if it isn't, or if nothing comes within `HELLO_TIMEOUT`."""
+	def read_hello(self, connection, file) -> Optional[dict]:
+		"""Returns the first message of a new connection if it's a `hello` with the launcher's token, or `None` if it isn't, or if it doesn't all come within `HELLO_TIMEOUT`."""
 
-		try:
-			line = file.readline(self.MAX_LINE_LENGTH)
-		except socket.timeout:
-			return None
+		# Read a byte at a time, each with only the time that's left, so the whole hello has to come within `HELLO_TIMEOUT`
+		#  -> with a time limit on each read instead, a program sending a byte every few seconds could keep the DLL out
+		#     for hours, since the bridge takes one connection at a time
+		#  -> the bytes come out of the file's buffer, so what the DLL sends right after its hello is still there for
+		#     `receive()`
+		deadline = time.monotonic() + self.HELLO_TIMEOUT
+		line = b""
+		while not line.endswith(b"\n") and len(line) < self.MAX_HELLO_LENGTH:
+			time_left = deadline - time.monotonic()
+			if time_left <= 0:
+				return None
+			connection.settimeout(time_left)
+			try:
+				byte = file.read(1)
+			except socket.timeout:
+				return None
+			if not byte:
+				return None	# closed before the end of the hello
+			line += byte
 
+		# The line can come from any program, so any error decoding it is a refusal too, rather than stopping the bridge
+		#  -> eg. JSON nested too deeply raises a RecursionError, not a ValueError
 		try:
 			message = json.loads(line.decode("utf-8", errors="replace"))
-		except ValueError:
+		except Exception:
 			return None
 
 		if not isinstance(message, dict) or message.get('type') != 'hello':
 			return None
 
-		# Compared in constant time, so the token can't be guessed a character at a time
+		# The token is compared as bytes, in constant time
+		#  -> so it can't be guessed a character at a time
+		#  -> a character that can't be encoded (eg. half of a surrogate pair, which JSON allows) becomes "?", which the
+		#     launcher's token never has, instead of raising an error that would stop the bridge
 		token = message.get('token')
-		if not isinstance(token, str) or not hmac.compare_digest(token.encode(), self.token.encode()):
+		if not isinstance(token, str) or not hmac.compare_digest(token.encode(errors="replace"), self.token.encode()):
 			return None
 
 		return message

@@ -395,7 +395,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
-      pull-requests: read
+      # Changing a pull request's labels needs this as well, even through the issues API, or GitHub refuses it
+      pull-requests: write
     steps:
       - name: Swap the label
         env:

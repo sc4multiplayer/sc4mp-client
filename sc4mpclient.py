@@ -159,6 +159,9 @@ SC4MP_RISKY_FILE_EXTENSIONS = [".bat", ".bin", ".cmd", ".com", ".cpl", ".dll",
 	".reg", ".rgs", ".scr", ".sct", ".sh", ".shb", ".shs", ".u3p", ".vb",
 	".vbe", ".vbs", ".vbscript", ".ws", ".wsf", ".wsh"]
 
+# DLLs a server can send without the warning for DLL plugins, besides the ones the launcher ships in `resources` (see `is_known_file`): (file name, where it's published, SHA-256). Only add files from their official releases
+SC4MP_KNOWN_FILES = []
+
 SC4MP_URL_PREFIX = "sc4mp://"
 
 SC4MP_OFFLINE_REGIONS_FREE_SPACE = 500000000	# bytes of disk space to leave free when saving copies of regions
@@ -1048,6 +1051,34 @@ def process_exists(process_name): #TODO add MacOS compatability / deprecate in f
 def get_sc4mp_path(filename: str) -> Path:
 	"""Returns the path to a given file in the SC4MP "resources" subdirectory"""
 	return Path(SC4MP_RESOURCES_PATH) / filename
+
+
+def sha256(path: Path) -> str:
+	"""Returns the SHA-256 of a file."""
+
+	hash_sha256 = hashlib.sha256()
+
+	with path.open("rb") as file:
+		for chunk in iter(lambda: file.read(65536), b""):
+			hash_sha256.update(chunk)
+
+	return hash_sha256.hexdigest()
+
+
+def is_known_file(path: Path) -> bool:
+	"""Whether a file is a known file, which doesn't get the warning for DLL plugins: one of the DLLs the launcher ships in `resources`, or one listed in `SC4MP_KNOWN_FILES`. Matched by SHA-256, so it doesn't matter what the server named it."""
+
+	checksum = sha256(path)
+
+	for name, source, known_checksum in SC4MP_KNOWN_FILES:
+		if checksum == known_checksum.lower():
+			return True
+
+	for shipped_path in Path(SC4MP_RESOURCES_PATH).glob("*.dll"):
+		if checksum == sha256(shipped_path):
+			return True
+
+	return False
 
 
 def random_string(length):
@@ -3335,6 +3366,7 @@ class ServerLoader(th.Thread):
 
 				# Prune file table as necessary
 				ft = []
+				held_dlls = []	# DLLs that are only cached for now, and put in place once they're checked (see `check_dll`)
 				for entry in file_table:
 
 					self.check_cancelled()
@@ -3345,30 +3377,39 @@ class ServerLoader(th.Thread):
 					relpath = Path(entry[2])
 
 					# Handle risky file types
+					held = False
 					if not sc4mp_config["GENERAL"]["ignore_risky_file_warnings"]:
 						if sc4mp_ui:
 							if (relpath.suffix.lower() in SC4MP_RISKY_FILE_EXTENSIONS) and (sc4mp_servers_database[self.server.server_id].get("allowed_files", {}).get(checksum, "") != relpath.name.lower()):
-								choice = messagebox.askyesnocancel(title=SC4MP_TITLE, message=f"You are about to download \"{relpath.name}\". This file could potentially harm your computer.\n\nWould you like to download it anyway?", icon="warning")
-								if choice is True:
-									sc4mp_servers_database[self.server.server_id].setdefault("allowed_files", {})
-									sc4mp_servers_database[self.server.server_id]["allowed_files"][checksum] = relpath.name.lower()
-								elif choice is False:
-									size_downloaded += filesize
-									continue
+								if relpath.suffix.lower() == ".dll":
+									held = True	# checked once it's cached, so it can be matched with the known files by its SHA-256
+									held_dlls.append((checksum, relpath))
 								else:
-									raise ClientException("Connection cancelled.")
+									choice = messagebox.askyesnocancel(title=SC4MP_TITLE, message=f"You are about to download \"{relpath.name}\". This file could potentially harm your computer.\n\nWould you like to download it anyway?", icon="warning")
+									if choice is True:
+										self.allow_file(checksum, relpath)
+									elif choice is False:
+										size_downloaded += filesize
+										continue
+									else:
+										raise ClientException("Connection cancelled.")
 						elif relpath.suffix.lower() in SC4MP_RISKY_FILE_EXTENSIONS:
 							print(f"[WARNING] Downloading risky file: \"{relpath.name}\"")
 
 					# For DLL plugins
-					if relpath.suffix == ".dll":
+					if relpath.suffix == ".dll" and not held:
 						self.dll_plugin_paths.append((Path(destination) / relpath, "server"))
 
 					# Get path of cached file
 					t = Path(SC4MP_LAUNCHPATH) / "_Cache" / checksum
 
 					# Use the cached file if it exists and has the same size, otherwise append the entry to the new file table
-					if t.exists() and t.stat().st_size == filesize:
+					if held and t.exists() and t.stat().st_size == filesize:
+
+						# Already cached, so it's checked after the download
+						size_downloaded += filesize
+
+					elif t.exists() and t.stat().st_size == filesize:
 
 						# Report
 						print(f'- using cached "{checksum}"')
@@ -3460,16 +3501,21 @@ class ServerLoader(th.Thread):
 							cache_size -= t.stat().st_size
 						t.unlink(missing_ok=True)
 
-						# Delete cache files if cache too large to accomadate the new cache file
-						while any(cache_directory.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
-							random_cache = random.choice(list(cache_directory.iterdir()))
+						# Delete cache files if cache too large to accomadate the new cache file, except the DLLs that are checked after the download
+						evictable = [path for path in cache_directory.iterdir() if path.name not in [held_checksum for held_checksum, held_relpath in held_dlls]]
+						while evictable and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+							random_cache = random.choice(evictable)
+							evictable.remove(random_cache)
 							cache_size -= random_cache.stat().st_size
 							random_cache.unlink()
 						cache_size += filesize
 
-						# Receive the file. Write to both the destination and cache
+						# Receive the file. Write to both the destination and cache (only the cache for DLLs that are checked after the download)
+						destination_path = d
+						if (checksum, relpath) in held_dlls:
+							destination_path = Path(os.devnull)
 						filesize_read = 0
-						with d.open("wb") as dest, t.with_name(t.name + ".tmp").open("wb") as cache:
+						with destination_path.open("wb") as dest, t.with_name(t.name + ".tmp").open("wb") as cache:
 							for chunk in chunks:
 								self.check_cancelled()
 								for file in [dest, cache]:
@@ -3501,6 +3547,17 @@ class ServerLoader(th.Thread):
 										show_error(e, no_ui=True) # Lazy solution
 						t.with_name(t.name + ".tmp").replace(t)	# only cache the file once its checksum has been verified
 
+				# Put the DLLs that were held back in place, if they're known files or the player allows them
+				for checksum, relpath in held_dlls:
+					t = Path(SC4MP_LAUNCHPATH) / "_Cache" / checksum
+					if not self.check_dll(t, checksum, relpath):
+						continue
+					d = sanitize_relpath(Path(destination), relpath)
+					d.parent.mkdir(parents=True, exist_ok=True)
+					d.unlink(missing_ok=True)
+					shutil.copy(t, d)
+					self.dll_plugin_paths.append((Path(destination) / relpath, "server"))
+
 				self.report_progress(f"Synchronizing {target}... (100%)", 100, 100)
 
 				break
@@ -3520,6 +3577,30 @@ class ServerLoader(th.Thread):
 				#else:
 
 					#raise ClientException("Maximum connection attemps exceeded. Check your internet connection and firewall settings, then try again.\n\n" + str(e))
+
+
+	def allow_file(self, checksum, relpath):
+		"""Remembers that the player allowed a risky file from this server, so they aren't asked again."""
+
+		sc4mp_servers_database[self.server.server_id].setdefault("allowed_files", {})
+		sc4mp_servers_database[self.server.server_id]["allowed_files"][checksum] = relpath.name.lower()
+
+
+	def check_dll(self, path, checksum, relpath) -> bool:
+		"""Returns whether a cached DLL from the server can be put in place: it's a known file (see `is_known_file`), or the player allows it. Raises `ClientException` if they cancel."""
+
+		if is_known_file(path):
+			print(f'- "{relpath.name}" is a known file')
+			return True
+
+		choice = messagebox.askyesnocancel(title=SC4MP_TITLE, message=f"{self.server.server_name} ({self.server.host}:{self.server.port}) wants to add \"{relpath.name}\" to SimCity 4.\n\nThis DLL is a program. SimCity 4 runs it on this PC, with access to your files and accounts, like any program you run.\n\nOnly allow it if you trust whoever hosts this server. Allow it?", icon="warning", default=messagebox.NO)
+		if choice is True:
+			self.allow_file(checksum, relpath)
+			return True
+		elif choice is False:
+			return False
+		else:
+			raise ClientException("Connection cancelled.")
 
 
 	def prep_plugins(self):

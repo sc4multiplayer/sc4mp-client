@@ -18,6 +18,7 @@ class Database:
 		self._data = {}
 
 		self._serialized_data = None
+		self._snapshot = None	# the data the last time it was saved (or found unchanged), from the unindented encoder
 		self._lock = Lock()
 
 		self._load()
@@ -81,8 +82,14 @@ class Database:
 
 	def update_json(self):
 		with self._lock:
-			serialized_data = self._serialize(self._data.copy())
+			# This runs every tenth of a second, and the indented encoder is slow with many entries (eg. thousands of users), so
+			# check for changes with the C encoder first
+			snapshot = json.dumps(self._data.copy())
+			if snapshot == self._snapshot:
+				return
+			serialized_data = self._serialize(json.loads(snapshot))
 			if serialized_data == self._serialized_data:
+				self._snapshot = snapshot
 				return
 			if self.filename.exists():
 				if self._backup_filename.exists():
@@ -90,6 +97,7 @@ class Database:
 				shutil.copy(self.filename, self._backup_filename)
 			self._update_file(self.filename, serialized_data)
 			self._serialized_data = serialized_data
+			self._snapshot = snapshot
 
 
 	def __repr__(self):

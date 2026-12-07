@@ -703,7 +703,7 @@ def sanitize_relpath(basepath: Path, relpath: str) -> Path:
 
 	fullpath = basepath / relpath
 
-	if str(fullpath.resolve()).startswith(str(basepath.resolve())):
+	if basepath.resolve() in fullpath.resolve().parents:
 		return fullpath
 	else:
 		raise ValueError(f"Invalid relative path: \"{relpath}\".")

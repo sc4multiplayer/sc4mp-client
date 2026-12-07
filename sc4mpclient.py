@@ -1092,6 +1092,16 @@ def directory_size(directory: Path) -> int:
 	return size
 
 
+def delete_cache_temp_files() -> None:
+	"""Deletes the `.tmp` files of downloads to the cache that were interrupted (eg. the launcher was closed), so they don't stay in the cache."""
+
+	for path in (Path(SC4MP_LAUNCHPATH) / "_Cache").glob("*.tmp"):
+		try:
+			path.unlink(missing_ok=True)
+		except PermissionError:
+			pass	# still being written (eg. by a loader that was cancelled but is still finishing), so it's deleted next time
+
+
 def load_json(filename):
 	"""Returns data from a json file as a dictionary."""
 	try:
@@ -3419,6 +3429,7 @@ class ServerLoader(th.Thread):
 
 				# Measure the cache once, rather than before every file, since it can hold thousands of files
 				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				delete_cache_temp_files()
 				cache_size = directory_size(cache_directory)
 
 				# Receive files
@@ -4386,6 +4397,8 @@ class GameMonitor(th.Thread):
 				if not (cache_path.exists() and cache_path.stat().st_size == entry[1]) and entry not in uncached:
 					uncached.append(entry)
 			if uncached:
+				# Delete before listing and measuring the cache, so the leftovers aren't counted or picked for eviction
+				delete_cache_temp_files()
 				size = sum(entry[1] for entry in uncached)
 				needed = [cache_directory / sanitize_directory_name(entry[0]) for _, _, entry in downloads]	# don't evict the cached savegames about to be used
 				evictable = [path for path in cache_directory.iterdir() if path not in needed]
@@ -6753,6 +6766,7 @@ class RegionsRefresher(th.Thread):
 
 				# Measure the cache once, rather than before every file, since it can hold thousands of files
 				cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+				delete_cache_temp_files()
 				cache_size = directory_size(cache_directory)
 
 				# Receive files

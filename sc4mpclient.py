@@ -166,6 +166,9 @@ SC4MP_OFFLINE_REGIONS_FREE_SPACE = 500000000	# bytes of disk space to leave free
 SC4MP_SERVERS_DOMAIN = "servers.sc4mp.org"
 SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 
+SC4MP_REPORT_SENT = "It went to the server's host as a report instead."	# the server's answer to a report, which it saves for its host instead of showing it in chat
+SC4MP_REPORT_QUOTE_LENGTH = 200	# characters of a reported chat message sent with the report, so the report fits in a chat message
+
 sc4mp_ui = None
 
 sc4mp_current_server = None
@@ -1796,6 +1799,7 @@ class Server:
 		self.guest = None
 		self.chat_enabled = False
 		self.guest_chat = False
+		self.reports_enabled = False
 
 		self.categories = ["All"]
 		if self.host == SC4MP_SERVERS_DOMAIN:
@@ -1837,6 +1841,7 @@ class Server:
 		self.user_plugins_enabled = server_info["user_plugins_enabled"] #self.request("user_plugins_enabled") == "y"
 		self.chat_enabled = server_info.get("chat_enabled", False)	# servers without chat don't send it
 		self.guest_chat = server_info.get("guest_chat", False)	# whether guests can chat, which older servers don't send
+		self.reports_enabled = server_info.get("reports_enabled", False)	# released servers don't send it, and would show a report in chat
 		try:
 			self.claim_duration = server_info["claim_duration"]
 			self.max_region_claims = server_info["max_region_claims"]
@@ -2104,6 +2109,28 @@ class Server:
 		)
 
 		return s
+
+
+	def report_to_host(self, subject: str, reason: str) -> None:
+		"""Reports something (eg. a chat message or a city) to the server's host, with the player's reason, as a "/report" chat message, which servers with `reports_enabled` save for their host instead of showing it in chat. Raises an error if the server didn't take it, eg. after too many reports."""
+
+		# Players who haven't joined the server yet (eg. reporting a city from the server's details) need a user ID
+		if self.user_id is None:
+			self.authenticate()
+
+		message = f"/report {subject}"
+		if reason:
+			message += f" — {reason}"
+
+		try:
+			with self.socket() as s:
+				s.chat(message)
+		except RefusedException as e:
+			if str(e) == SC4MP_REPORT_SENT:
+				return
+			raise
+
+		raise ClientException("The server showed the report in chat instead of sending it to its host.")
 
 
 # Workers
@@ -4672,6 +4699,12 @@ class GameMonitor(th.Thread):
 			s.chat(message)
 
 
+	def can_report(self) -> bool:
+		"""Whether the player can report something to the server's host: the server takes reports, which are sent through the chat, and the player can chat."""
+
+		return self.server.reports_enabled and (not self.guest or self.guest_chat)
+
+
 	def get_city_owner(self, path: str) -> str | None:
 		"""Returns the name of the mayor who owns the city saved at `path` (the savegame open in game, reported by the SC4MP DLL) if the player can't save it, since another mayor's claim on it hasn't expired. Otherwise returns `None`, eg. for the player's own, unclaimed and expired tiles.
 
@@ -6232,9 +6265,44 @@ class GameBridge(th.Thread):
 				lines.append(f"Status: {self.game_monitor.ui.label['text']}")
 			self.alert("\n".join(lines))
 		elif command == 'help':
-			self.alert("Press Enter in game to chat. Messages starting with / run these commands, eg. /status.\n\nSC4MP cheat codes:\n\nsay <message>: send a chat message\nsc4mp status: show the server and save status")
+			help_text = "Press Enter in game to chat. Messages starting with / run these commands, eg. /status.\n\nSC4MP cheat codes:\n\nsay <message>: send a chat message\nsc4mp status: show the server and save status"
+			if self.game_monitor.can_report():
+				help_text += "\nsc4mp report <reason>: report the open city, or anything else, to the server's host"
+			self.alert(help_text)
+		elif command.split(" ")[0] == 'report':
+			self.report(command[len('report'):].strip())
 		else:
 			self.alert(f'Unknown command "{command}". Type "sc4mp help" for help.')
+
+
+	def report(self, reason: str) -> None:
+		"""Reports the city open in game to the server's host (`sc4mp report <reason>`, or "/report <reason>" in the chat), or just the reason in the region view, in the background so the bridge keeps reading."""
+
+		if not self.game_monitor.can_report():
+			self.alert("This server doesn't take reports.")
+			return
+
+		if self.city:
+			subject = f'city "{self.city}"'
+		elif reason:
+			subject = reason
+			reason = ""
+		else:
+			self.alert('Say what you\'re reporting, eg. "sc4mp report Bob keeps spamming".')
+			return
+
+		print("- reporting something to the server's host from the game")
+
+		def send():
+			try:
+				self.game_monitor.server.report_to_host(subject, reason)
+			except Exception as e:
+				show_error(e, no_ui=True)
+				self.alert(f"Your report wasn't sent. {e}")
+				return
+			self.alert("Your report was sent to the server's host.")
+
+		th.Thread(target=send, daemon=True).start()
 
 
 	def push_claims(self) -> None:
@@ -9742,6 +9810,7 @@ class ServerDetailsUI(tk.Toplevel):
 			return
 
 		cities = {}
+		self.city_reports = {}	# what to send the server's host if the player reports a city, by the city's ID
 		for region in os.listdir(regions_directory):
 
 			region_database: Union[dict, None] = self.load_json(regions_directory / region / "_Database" / "region.json")
@@ -9788,6 +9857,8 @@ class ServerDetailsUI(tk.Toplevel):
 						entry.get('industrial_population', 0),
 						modified,
 					]
+
+					self.city_reports[city_id] = f'city "{city_name}" of {mayor_name} in {region} at tile {coords}'
 
 		columns = [
 			(
@@ -9870,7 +9941,27 @@ class ServerDetailsUI(tk.Toplevel):
 
 		self.cities_frame.button.configure(command=self.expand_cities_treeview, text="Expand")
 
+		# Released servers don't take reports
+		if self.server.reports_enabled:
+			self.cities_frame.tree.bind("<Button-2>", self.cities_right_click)
+			self.cities_frame.tree.bind("<Button-3>", self.cities_right_click)
+
 		self.notebook.add(self.cities_frame, text="Cities")
+
+
+	def cities_right_click(self, event):
+		"""Offers to report the city the player right-clicked to the server's host."""
+
+		city_id = self.cities_frame.tree.identify('item', event.x, event.y)
+		if not city_id:
+			return
+
+		self.cities_frame.tree.selection_set(city_id)
+		self.cities_frame.tree.focus(city_id)
+
+		menu = tk.Menu(self, tearoff=0)
+		menu.add_command(label="Report city...", command=lambda: ReportUI(self.server, self.city_reports[city_id]))
+		menu.post(event.x_root, event.y_root)
 
 
 	def expand_cities_treeview(self):
@@ -10362,6 +10453,122 @@ def chat_name_color(name: str, user_id: Optional[str] = None) -> int:
 	return int(hashlib.md5((user_id or name).encode()).hexdigest(), 16) % len(GameMonitorUI.CHAT_NAME_COLORS)
 
 
+class ReportUI(tk.Toplevel):
+
+
+	def __init__(self, server: Server, subject: str):
+		"""Asks the player why they're reporting something (eg. a chat message or a city, described by `subject`) to the server's host, and sends the report."""
+
+		# Parameters
+		self.server = server
+		self.subject = subject
+
+		# Init
+		super().__init__()
+
+		# Title
+		self.title("Report")
+
+		# Icon
+		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
+
+		# Geometry (the height fits the subject, which can be a long chat message)
+		self.columnconfigure(0, weight=1)
+		self.resizable(False, False)
+
+		# Priority (given back to the window it was opened from, eg. the server's details, when it closes)
+		self.previous_grab = self.grab_current()
+		self.lift()
+		self.grab_set()
+
+		# Key bindings
+		self.bind("<Return>", lambda event:self.send())
+		self.bind("<Escape>", lambda event:self.destroy())
+
+		# Subject label
+		self.subject_label = ttk.Label(self, text=f"Report the {self.subject}", wraplength=330)
+		self.subject_label.grid(row=0, column=0, columnspan=2, padx=10, pady=(10,5), sticky="w")
+
+		# Host label
+		self.host_label = ttk.Label(self, text="Your report goes to the host of this server, not to the SC4MP team.", foreground="gray", wraplength=330)
+		self.host_label.grid(row=1, column=0, columnspan=2, padx=10, pady=(0,10), sticky="w")
+
+		# Reason label
+		self.reason_label = ttk.Label(self, text="Reason (optional)")
+		self.reason_label.grid(row=2, column=0, columnspan=2, padx=10, pady=0, sticky="w")
+
+		# Reason entry
+		validate = (self.register(lambda text: len(text) <= 200), "%P")
+		self.reason_entry = ttk.Entry(self, width=52, validate="key", validatecommand=validate)
+		self.reason_entry.grid(row=3, column=0, columnspan=2, padx=10, pady=(0,5), sticky="ew")
+		self.reason_entry.focus()
+
+		# Send/Cancel frame
+		self.send_cancel = tk.Frame(self)
+		self.send_cancel.grid(row=4, column=1, sticky="e")
+
+		# Send button
+		self.send_cancel.send_button = ttk.Button(self.send_cancel, text="Send", command=self.send, default="active")
+		self.send_cancel.send_button.grid(row=0, column=0, columnspan=1, padx=3, pady=5, sticky="w")
+
+		# Cancel button
+		self.send_cancel.cancel_button = ttk.Button(self.send_cancel, text="Cancel", command=self.destroy)
+		self.send_cancel.cancel_button.grid(row=0, column=1, columnspan=1, padx=7, pady=5, sticky="e")
+
+		center_window(self)
+
+
+	def send(self):
+
+		if str(self.send_cancel.send_button["state"]) == tk.DISABLED:
+			return
+		self.send_cancel.send_button["state"] = tk.DISABLED
+
+		reason = self.reason_entry.get().strip()
+
+		print(f"Reporting the {self.subject} to the server's host...")
+
+		# Send in the background, so the window doesn't freeze while connecting
+		def send():
+			error = None
+			try:
+				self.server.report_to_host(self.subject, reason)
+			except Exception as e:
+				show_error(e, no_ui=True)
+				error = e
+			try:
+				self.after(0, lambda: self.sent(error))
+			except Exception:
+				pass	# the player closed the window before the answer came
+
+		th.Thread(target=send, daemon=True).start()
+
+
+	def sent(self, error):
+		"""Shows the server's answer to the report: sent, or why not (eg. too many reports)."""
+
+		if error is not None:
+			messagebox.showerror(title=self.server.server_name, message=f"Your report wasn't sent.\n\n{error}", parent=self)
+			self.send_cancel.send_button["state"] = tk.NORMAL
+			return
+
+		messagebox.showinfo(title=self.server.server_name, message="Your report was sent to the server's host.", parent=self)
+		self.destroy()
+
+
+	def destroy(self):
+
+		previous_grab = self.previous_grab
+
+		super().destroy()
+
+		if previous_grab is not None:
+			try:
+				previous_grab.grab_set()
+			except Exception:
+				pass
+
+
 class GameMonitorUI(tk.Toplevel):
 
 
@@ -10443,6 +10650,8 @@ class GameMonitorUI(tk.Toplevel):
 		self.chat_fonts["info"].configure(slant="italic")
 		self.chat_frame.text = tk.Text(self.chat_frame, wrap="word", state="disabled", font=font, background="white", relief="flat", borderwidth=0, highlightthickness=0, padx=12, pady=8, cursor="arrow", spacing1=0, spacing3=2)
 		self.chat_frame.text.grid(column=0, row=0, sticky="nsew")
+		self.chat_frame.text.bind("<Button-2>", self.chat_right_click)
+		self.chat_frame.text.bind("<Button-3>", self.chat_right_click)
 		self.chat_frame.text.tag_configure("header", spacing1=8)
 		self.chat_frame.text.tag_configure("time", font=self.chat_fonts["time"], foreground="#8a8a8a")
 		self.chat_frame.text.tag_configure("day", font=self.chat_fonts["day"], foreground="#8a8a8a", justify="center", spacing1=10, spacing3=2)
@@ -10478,6 +10687,7 @@ class GameMonitorUI(tk.Toplevel):
 		self.chat_unread = 0
 		self.chat_batch = None	# the lines gathered by `chat_batch_start`
 		self.chat_lock = th.Lock()
+		self.chat_reports = {}	# what to send the server's host if the player reports a message, by the message's tag
 
 		# Guests can't chat on servers that don't let them, and neither can players on servers with chat turned off
 		if (self.parent.guest and not self.parent.guest_chat) or not getattr(self.parent.server, "chat_enabled", False):
@@ -10631,7 +10841,10 @@ class GameMonitorUI(tk.Toplevel):
 				text.insert("end", " of " + city, ("time", "header"))
 			text.insert("end", "  " + sent.strftime("%H:%M"), ("time", "header"))
 
-		self.chat_insert_line(message, "message")
+		# Each message has its own tag, so it can be reported
+		tag = f"message{len(self.chat_reports)}"
+		self.chat_reports[tag] = self.get_chat_report(name, message, timestamp, user_id)
+		self.chat_insert_line(message, ("message", tag))
 
 		text["state"] = tk.DISABLED
 
@@ -10642,6 +10855,36 @@ class GameMonitorUI(tk.Toplevel):
 		# Count unread messages on the tab while another tab is open, but not the player's own
 		if not own and self.notebook.select() != str(self.chat_frame):
 			self.chat_unread += 1
+
+
+	@staticmethod
+	def get_chat_report(name, message, timestamp=None, user_id=None):
+		"""Returns what to send the server's host to report a chat message: who sent it (with the start of their user ID, which the server's log shows too), when (in UTC, since the host may be in another time zone) and what it said."""
+
+		if timestamp is None:
+			timestamp = time.time()
+		if len(message) > SC4MP_REPORT_QUOTE_LENGTH:
+			message = message[:SC4MP_REPORT_QUOTE_LENGTH] + "..."
+
+		sender = name
+		if user_id:
+			sender += f" ({user_id[:8]})"
+
+		return f'message from {sender} at {datetime.utcfromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")} UTC: "{message}"'
+
+
+	def chat_right_click(self, event):
+		"""Offers to report the chat message the player right-clicked to the server's host, on servers that take reports."""
+
+		if not self.parent.can_report():
+			return
+
+		for tag in self.chat_frame.text.tag_names(f"@{event.x},{event.y}"):
+			if tag in self.chat_reports:
+				menu = tk.Menu(self, tearoff=0)
+				menu.add_command(label="Report message...", command=lambda: ReportUI(self.parent.server, self.chat_reports[tag]))
+				menu.post(event.x_root, event.y_root)
+				return
 
 
 	def chat_insert_info(self, message):

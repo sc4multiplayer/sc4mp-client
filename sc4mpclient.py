@@ -39,7 +39,8 @@ except ImportError:
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame, SC4Config
-from core.networking import ClientSocket, NetworkException, RefusedException
+from core.networking import ClientSocket, NetworkException, RefusedException, \
+	client_tls_context
 from core.util import *
 
 
@@ -72,6 +73,8 @@ SC4MP_HOST = "localhost" #SC4MP_SERVERS[0][0]
 SC4MP_PORT = 7240 #SC4MP_SERVERS[0][1]
 
 SC4MP_BUFFER_SIZE = 4096
+
+SC4MP_TLS_CONTEXT = client_tls_context()
 
 SC4MP_DELAY = .1
 
@@ -1255,6 +1258,7 @@ def set_server_data(entry, server):
 	entry["server_version"] = server.server_version
 	entry["password_enabled"] = server.password_enabled
 	entry["user_plugins"] = server.user_plugins_enabled
+	entry["tls"] = server.tls	# servers from before TLS speak plain TCP
 	entry.setdefault("first_contact", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 	entry["last_contact"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1797,6 +1801,10 @@ class Server:
 		self.chat_enabled = False
 		self.guest_chat = False
 
+		# Whether the server uses TLS (`None` until the first connection), and the fingerprint of its certificate, which every connection after the first has to match
+		self.tls = None
+		self.tls_fingerprint = None
+
 		self.categories = ["All"]
 		if self.host == SC4MP_SERVERS_DOMAIN:
 			self.categories.append("Official")
@@ -1844,7 +1852,8 @@ class Server:
 		except KeyError:
 			pass
 
-		if self.server_id in sc4mp_servers_database.keys():
+		# Not to a server that may be another one pretending to be it
+		if self.server_id in sc4mp_servers_database.keys() and not self.certificate_changed():
 			self.password = sc4mp_servers_database[self.server_id].get("password", None) # Needed for stat fetching private servers
 
 		if self.password_enabled:
@@ -1990,6 +1999,16 @@ class Server:
 		return (total_size, download_size)
 
 
+	def certificate_changed(self) -> bool:
+		"""Whether the server's certificate isn't the one it had when last joined, or it no longer uses TLS, so another server may be pretending to be it."""
+
+		pinned = sc4mp_servers_database.get(self.server_id, dict()).get("tls_fingerprint")
+		if not pinned:
+			return False
+
+		return pinned != self.tls_fingerprint
+
+
 	def update_database(self):
 		"""Updates the json entry for the server."""
 
@@ -2096,6 +2115,24 @@ class Server:
 	def socket(self, **options) -> ClientSocket:
 
 		s = ClientSocket((self.host, self.port), **options)
+
+		if self.tls is not False:
+			try:
+				s = s.start_tls(SC4MP_TLS_CONTEXT)
+			except NetworkException:
+				if self.tls:
+					raise	# it used TLS before, so falling back could let someone in between read the connection
+				# Servers from before TLS close the connection when they get a handshake
+				self.tls = False
+				s = ClientSocket((self.host, self.port), **options)
+			else:
+				fingerprint = s.fingerprint()
+				if self.tls_fingerprint is None:
+					self.tls = True
+					self.tls_fingerprint = fingerprint
+				elif fingerprint != self.tls_fingerprint:
+					s.close()
+					raise ClientException("The server's certificate has changed.")
 
 		s.set_headers(
 			version=SC4MP_VERSION,
@@ -3124,8 +3161,25 @@ class ServerLoader(th.Thread):
 					raise ClientException(f"The server requires an outdated version (v{self.server.server_version[:3]}) of the SC4MP Launcher. Please contact the server administrators.")
 			if unformat_version(self.server.server_version)[:2] > unformat_version(SC4MP_VERSION)[:2]:
 				raise ClientException(f"The server requires a newer version (v{self.server.server_version[:3]}) of the SC4MP Launcher. Please update the launcher to connect to this server.")
+		self.check_certificate()
 		if self.ui != None:
 			self.ui.title(self.server.server_name)
+
+
+	def check_certificate(self):
+		"""Warns if the server's certificate has changed since it was last joined, then remembers the certificate (trust on first use)."""
+
+		if self.server.certificate_changed():
+			if sc4mp_ui:
+				if not messagebox.askokcancel(title=SC4MP_TITLE, message="The server's identity could not be verified.\n\nIts certificate has changed since you last joined, or it no longer encrypts the connection. This can happen when the server is reinstalled or moved, but another server may also be pretending to be it to read your password and user ID.\n\nIf you proceed, the server will be trusted as it is now.", icon="warning"):
+					raise ClientException("Connection cancelled.")
+			else:
+				raise ClientException("The server's certificate has changed.")
+
+		key = self.server.server_id
+		entry = sc4mp_servers_database.get(key, dict())
+		sc4mp_servers_database[key] = entry
+		entry["tls_fingerprint"] = self.server.tls_fingerprint
 
 
 	def authenticate(self):

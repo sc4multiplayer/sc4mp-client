@@ -26,6 +26,12 @@ import sc4mpclient
 
 LOG_HEADING = "The end of the launcher's output"
 
+# The token the launcher passed to the game with each bridge port (see `Game.start`), which the SC4MP DLL reads from the game's environment (`SC4MP_BRIDGE_TOKEN`)
+BRIDGE_TOKENS = {}
+
+# For `FakeDLL`: say hello with the token the launcher passed with the port, like the DLL does
+PASSED_TOKEN = object()
+
 
 class Output:
 	"""Collects what the launcher prints, to add to the message of a failed test instead of cluttering the tests' output."""
@@ -65,6 +71,7 @@ class Game:
 
 		self.bridge_port = bridge_port
 		self.bridge_token = bridge_token
+		BRIDGE_TOKENS[bridge_port] = bridge_token
 		self.started.set()
 		self.exited.wait()
 
@@ -75,10 +82,13 @@ class Game:
 
 
 class FakeDLL:
-	"""Talks to the game monitor like the SC4MP DLL does from inside the game: JSON objects, one per line (see the launcher's `GameBridge`). It says hello with `token`, like the DLL does with the one the launcher passed, or without one, like an older DLL."""
+	"""Talks to the game monitor like the SC4MP DLL does from inside the game: JSON objects, one per line (see the launcher's `GameBridge`). It says hello with `token`: by default the one the launcher passed to the game with `port`, like the DLL does, or `None` for none, like an older DLL."""
 
 
-	def __init__(self, port, token=None):
+	def __init__(self, port, token=PASSED_TOKEN):
+
+		if token is PASSED_TOKEN:
+			token = BRIDGE_TOKENS.get(port)
 
 		self.socket = socket.create_connection((harness.HOST, port), timeout=10)
 		self.socket.settimeout(None)

@@ -703,10 +703,12 @@ def sanitize_relpath(basepath: Path, relpath: str) -> Path:
 
 	fullpath = basepath / relpath
 
-	if str(fullpath.resolve()).startswith(str(basepath.resolve())):
+	# Compare path parts, not strings, so "../server-evil" isn't inside "server".
+	# The folder itself isn't a valid file path either, and it isn't one of its own parents.
+	if basepath.resolve() in fullpath.resolve().parents:
 		return fullpath
-	else:
-		raise ValueError(f"Invalid relative path: \"{relpath}\".")
+
+	raise ValueError(f"Invalid relative path: \"{relpath}\".")
 
 
 def calculate_latency(function: Callable) -> tuple:

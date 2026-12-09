@@ -16,6 +16,7 @@ class GameMonitorTest(launcher.LauncherTestCase):
 	@classmethod
 	def setUpClass(cls):
 
+		cls.use_dll_bridge()
 		super().setUpClass()
 
 		cls.joined_server = cls.join()
@@ -227,6 +228,7 @@ class ClaimLimitTest(launcher.LauncherTestCase):
 	@classmethod
 	def setUpClass(cls):
 
+		cls.use_dll_bridge()
 		super().setUpClass()
 
 		cls.joined_server = cls.join()
@@ -281,6 +283,7 @@ class OtherMayorsCityTest(launcher.LauncherTestCase):
 	@classmethod
 	def setUpClass(cls):
 
+		cls.use_dll_bridge()
 		super().setUpClass()
 
 		cls.joined_server = cls.join()

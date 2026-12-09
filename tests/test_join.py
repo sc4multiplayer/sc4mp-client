@@ -53,7 +53,7 @@ class JoinTest(launcher.LauncherTestCase):
 
 		loader.prep_config()
 
-		self.assertEqual((storage_path / "SimCity 4.cfg").read_bytes(), b"settings last used on this server")
+		self.assertEqual((storage_path / self.launcher.get_sc4_cfg_name()).read_bytes(), b"settings last used on this server")
 
 
 if __name__ == "__main__":

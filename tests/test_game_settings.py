@@ -19,7 +19,7 @@ class SimCity4CfgTest(launcher.LauncherTestCase):
 		self.launcher.sc4mp_config["GENERAL"]["sync_simcity_4_cfg"] = True
 
 		# The player's own settings, from playing alone
-		singleplayer_path = launcher.HOME_PATH / "Documents" / "SimCity 4" / "SimCity 4.cfg"
+		singleplayer_path = launcher.HOME_PATH / "Documents" / "SimCity 4" / self.launcher.get_sc4_cfg_name()
 		singleplayer_path.parent.mkdir(parents=True)
 		self.addCleanup(shutil.rmtree, singleplayer_path.parent, ignore_errors=True)
 		singleplayer_path.write_bytes(b"singleplayer settings")
@@ -34,7 +34,7 @@ class SimCity4CfgTest(launcher.LauncherTestCase):
 		game_monitor, game = self.start_game_monitor(server)
 
 		# While playing, both copies have the server's settings
-		multiplayer_path = storage_path / "SimCity 4.cfg"
+		multiplayer_path = storage_path / self.launcher.get_sc4_cfg_name()
 		self.assertEqual(multiplayer_path.read_bytes(), b"server settings")
 		self.assertEqual(singleplayer_path.read_bytes(), b"server settings")
 
@@ -67,6 +67,7 @@ class StoragePathTest(launcher.LauncherTestCase):
 	@classmethod
 	def setUpClass(cls):
 
+		cls.use_dll_bridge()
 		super().setUpClass()
 
 		# The launcher runs from its own folder, where its `config.ini` is (see `main`), so a relative path is in there

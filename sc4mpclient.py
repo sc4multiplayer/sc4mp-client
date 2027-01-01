@@ -9049,6 +9049,12 @@ class ServerLoaderUI(tk.Toplevel):
 class ServerBackgroundUI(tk.Toplevel):
 
 
+	# Seconds the server can take to answer, or pause while sending the background
+	#  -> it's fetched while the loader syncs plugins and regions from the same server, so a busy server can take a while to start answering
+	#  -> a timeout starts the whole download again, so too short a wait means the background never shows
+	FETCH_TIMEOUT = 60
+
+
 	def __init__(self, server):
 
 		# Init
@@ -9122,7 +9128,7 @@ class ServerBackgroundUI(tk.Toplevel):
 			if destination.exists():
 				os.unlink(destination)
 
-			with self.server.socket() as s:
+			with self.server.socket(timeout=self.FETCH_TIMEOUT) as s:
 				with open(destination, "wb") as file:
 					file.write(s.loading_background())
 

@@ -9126,9 +9126,17 @@ class ServerBackgroundUI(tk.Toplevel):
 				with open(destination, "wb") as file:
 					file.write(s.loading_background())
 
+			# The window may have closed during the download (eg. the connection was cancelled)
+			if self.destroyed:
+				return
+
 			if destination.stat().st_size > 0:
 
-				self.server_image = Image.open(destination)
+				# Copy the image into memory and close the file right away
+				#  -> Image.open() keeps the file open until the image is loaded or closed
+				#  -> while it's open, the next fetch can't delete it on Windows, so no later background shows
+				with Image.open(destination) as image:
+					self.server_image = image.copy()
 
 				self.reload_image()
 

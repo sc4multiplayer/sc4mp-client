@@ -3811,6 +3811,7 @@ class GameMonitor(th.Thread):
 		self.ui = None
 		self.overlay_ui = None
 		self.overlay_state = None
+		self.save_ui = None
 
 		# If UI enabled (not commandline mode)
 		if sc4mp_ui is not None:
@@ -3848,6 +3849,12 @@ class GameMonitor(th.Thread):
 		# Start the game launcher thread (starts the game)
 		self.game_launcher = GameLauncher(bridge_port)
 		self.game_launcher.start()
+
+		# The game's chat shows how far a push is, so once the game closes, a window shows it instead until the game monitor is done
+		#  -> the status window is hidden, and the main window only comes back at the end, which can take minutes when the server is unreachable
+		#  -> the legacy game monitor's window already shows it
+		if self.ui is not None and not uses_legacy_game_monitor():
+			self.save_ui = GameSaveUI(self)
 
 		# Chat messages already shown (recent messages are sent again when the event listener reconnects)
 		self.chat_messages = set()
@@ -5046,6 +5053,10 @@ class GameMonitor(th.Thread):
 		if self.overlay_ui:
 			self.overlay_ui.destroy()
 
+		# On the UI thread, where the window checks the progress, so it isn't destroyed in the middle of a check
+		if self.save_ui:
+			self.save_ui.after(0, self.save_ui.destroy)
+
 		if sc4mp_ui is not None:
 			if sc4mp_exit_after:
 				sc4mp_ui.destroy()
@@ -5798,6 +5809,14 @@ class GameMonitor(th.Thread):
 		if color == "red":
 			title, body = self.get_alert(text)
 			self.bridge.alert(text, title, body, color=GameBridge.RESULT_COLORS[color])
+
+			# Once the game has closed, the failure can only be shown by the launcher (the dialog above assumes the game is still open)
+			if self.save_ui is not None and not self.game_launcher.game_running:
+				reason = text
+				if reason.startswith("Save push failed! "):
+					reason = reason[len("Save push failed! "):]
+				message = f"Your city wasn't saved to the server.\n\n{reason}\n\nA copy of it is kept in SC4MP's _Salvage folder, so you can import it when you rejoin."
+				sc4mp_ui.after(0, lambda: messagebox.showerror(SC4MP_TITLE, message))
 		elif color == "green":
 			self.bridge.notify(text, color=GameBridge.RESULT_COLORS[color])
 
@@ -6054,6 +6073,9 @@ class GameBridge(th.Thread):
 
 		# Whether the last save failed (see `status`)
 		self.save_failed = False
+
+		# The last line sent with `progress`, which the game monitor shows in its own window once the game closes (see `GameSaveUI`)
+		self.progress_text = ""
 
 
 	def run(self):
@@ -6523,6 +6545,7 @@ class GameBridge(th.Thread):
 	def progress(self, text: str) -> None:
 		"""Sends how far a save push is (eg. "Saving... (120/3,456KB)") to the game, which shows it as the chat panel's last line, replacing the one before, without keeping it in the chat. An empty `text` clears it. Older DLLs ignore it."""
 
+		self.progress_text = text
 		self.send({'type': 'progress', 'text': text})
 
 
@@ -10721,6 +10744,73 @@ class GameMonitorUI(tk.Toplevel):
 			pass
 
 		return super().destroy()
+
+
+class GameSaveUI(tk.Toplevel):
+	"""Shows how far a push is when the game closed before it ended, with the same lines the game's chat showed (see `GameBridge.progress`). It stays hidden until then, and the game monitor destroys it when it's done."""
+
+
+	def __init__(self, game_monitor):
+
+		# Init
+		super().__init__()
+		self.withdraw()
+
+		# Parameters
+		self.game_monitor = game_monitor
+
+		# Title
+		self.title(game_monitor.server.server_name)
+
+		# Icon
+		self.iconphoto(False, tk.PhotoImage(file=SC4MP_ICON))
+
+		# Geometry
+		self.minsize(400, 80)
+		self.maxsize(400, 80)
+		self.grid()
+
+		# Closing it wouldn't stop the push, and the main window only comes back once it's done
+		self.protocol("WM_DELETE_WINDOW", lambda: None)
+
+		# Label
+		self.label = ttk.Label(self)
+		self.label['text'] = "Saving..."
+		self.label.grid(column=0, row=0, columnspan=2, padx=10, pady=(10,5))
+
+		# Progress bar
+		self.progress_bar = ttk.Progressbar(
+			self,
+			orient='horizontal',
+			mode='indeterminate',
+			length=380,
+			maximum=100
+		)
+		self.progress_bar.grid(column=0, row=1, columnspan=2, padx=10, pady=(10,5))
+		self.progress_bar.start(2)
+
+		self.check_progress_id = self.after(200, self.check_progress)
+
+
+	def check_progress(self):
+		"""Shows the window once the game has closed while a push is under way, and the latest line of it. Runs on the UI thread, since the game monitor's thread is busy pushing."""
+
+		text = self.game_monitor.bridge.progress_text
+		if text and not self.game_monitor.game_launcher.game_running:
+			self.label['text'] = text
+			if self.state() == "withdrawn":
+				self.deiconify()
+				center_window(self)
+				self.lift()
+
+		self.check_progress_id = self.after(200, self.check_progress)
+
+
+	def destroy(self):
+
+		self.after_cancel(self.check_progress_id)
+
+		super().destroy()
 
 
 class GameMonitorMapUI(tk.Toplevel):

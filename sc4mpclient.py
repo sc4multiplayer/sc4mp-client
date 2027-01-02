@@ -5748,6 +5748,7 @@ class GameMonitor(th.Thread):
 					if date is not None:
 						self.pushed_dates[path] = date
 				self.set_overlay_state("saved")
+				self.cache_savegames(salvage_paths, pushed_hashcodes)
 				shutil.rmtree(salvage_directory) #TODO make configurable
 				self.save_offline_regions(save_city_paths)
 				self.remember_own_cities(save_city_paths)	# only once the server took them, since then they're the player's
@@ -5759,6 +5760,40 @@ class GameMonitor(th.Thread):
 			else:
 				self.report(self.PREFIX + "[WARNING] ", f"Save push failed! {response}", color="red")
 				self.set_overlay_state("not-saved")
+
+
+	def cache_savegames(self, paths: list[Path], hashcodes: list[str]) -> None:
+		"""Moves the copies of the savegames the server took into the cache, so the next join copies them from there instead of downloading them again."""
+
+		# The launcher doesn't download its own pushes again (it already has their md5's),
+		# so without this they'd only be in the Regions folder, which the next join empties.
+
+		try:
+			cache_directory = Path(SC4MP_LAUNCHPATH) / "_Cache"
+			cache_size = directory_size(cache_directory)
+			for path, hashcode in zip(paths, hashcodes):
+
+				cache_path = cache_directory / sanitize_directory_name(hashcode)
+				filesize = path.stat().st_size
+
+				# Already cached
+				if cache_path.exists() and cache_path.stat().st_size == filesize:
+					continue
+
+				# Make room in the cache, as joining does
+				if cache_path.exists():
+					cache_size -= cache_path.stat().st_size
+				cache_path.unlink(missing_ok=True)
+				while any(cache_directory.iterdir()) and cache_size > (1000000 * int(sc4mp_config["STORAGE"]["cache_size"])) - filesize:
+					random_cache = random.choice(list(cache_directory.iterdir()))
+					cache_size -= random_cache.stat().st_size
+					random_cache.unlink()
+				cache_size += filesize
+
+				os.replace(path, cache_path)
+
+		except Exception as e:
+			print(f"[WARNING] Unable to cache the pushed savegames. {e}")
 
 
 	def save_offline_regions(self, city_paths: list[Path]) -> None:

@@ -50,6 +50,12 @@ class GameMonitorTest(launcher.LauncherTestCase):
 		self.assertEqual(message["minutes"], 15)
 		self.assertFalse(message["now"])
 
+		# It's cached, so the next join doesn't download it again.
+		# Checked after the autosave message, which comes after it's cached.
+		cache_path = launcher.Path(launcher.sc4mpclient.SC4MP_LAUNCHPATH) / "_Cache" / harness.md5(path)
+		self.assertTrue(cache_path.exists(), "The pushed savegame isn't in the cache.")
+		self.assertEqual(harness.md5(cache_path), harness.md5(path))
+
 		# Its deals are kept as the player's (see `GameMonitor.own_city_views`).
 		# Checked after the autosave message, which comes after they're kept,
 		# while the "Saved successfully" message comes before.

@@ -237,7 +237,7 @@ class PushedCopyTest(unittest.TestCase):
 		self.monitor.get_city_key = lambda path: self.key
 		self.pushed = hashlib.md5(b"saved").hexdigest()
 		self.monitor.get_date = lambda path: b"date"
-		for name in ("set_overlay_state", "report", "report_quietly", "save_offline_regions", "remember_own_cities"):
+		for name in ("set_overlay_state", "report", "report_quietly", "cache_savegames", "save_offline_regions", "remember_own_cities"):
 			setattr(self.monitor, name, lambda *args, **kwargs: None)
 
 
